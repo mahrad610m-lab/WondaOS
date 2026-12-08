@@ -1,0 +1,32 @@
+#!/bin/sh
+# wonda-compositor start|stop|restart|status
+# Window animations + rounded corners with picom when "Animation effects" is on (Settings > Accessibility) AND the PC
+# has >= 1 GB RAM AND the boot did not ask for wonda.noanim; otherwise xfwm4's lighter built-in compositor.
+CONF=/etc/xdg/picom/wonda.conf; [ -f "$HOME/.config/picom/picom.conf" ] && CONF="$HOME/.config/picom/picom.conf"
+want_picom(){
+  [ "$(cat "$HOME/.config/wonda/motion" 2>/dev/null)" = off ] && return 1
+  grep -qw wonda.noanim /proc/cmdline && return 1
+  [ "$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)" -ge 950 ] || return 1
+  command -v picom >/dev/null || return 1
+  return 0; }
+xfwm(){ xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s "$1"; }
+stop(){ pkill -u "$(id -u)" -x picom 2>/dev/null; sleep 0.3; }
+start(){
+  if want_picom; then
+    xfwm false; sleep 0.5
+    # 2026-12-08: picom was seen exiting a few seconds after login (left NO compositor) -> retry once, then
+    # watch it for 10 s and fall back to xfwm4's compositor if it is gone
+    for try in 1 2; do
+      pgrep -u "$(id -u)" -x picom >/dev/null || setsid picom --config "$CONF" --log-file "$HOME/.cache/wonda-picom.log" >/dev/null 2>&1 &
+      sleep 3; pgrep -u "$(id -u)" -x picom >/dev/null && break; sleep 1
+    done
+    sleep 10
+    pgrep -u "$(id -u)" -x picom >/dev/null && { echo picom; return; }
+    echo "picom failed: xfwm4 compositor"; xfwm true
+  else stop; xfwm true; echo xfwm4; fi; }
+case "${1:-start}" in
+  start) start ;;
+  stop) stop; xfwm true ;;
+  restart) stop; start ;;
+  status) pgrep -x picom >/dev/null && echo picom || echo xfwm4 ;;
+esac

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Outlook
+GenericName=Email and calendar
+Comment=Email and calendar (web app, opens in its own window; Microsoft account sign-in on Microsoft's site)
+Exec=/usr/local/bin/wonda-webapp https://outlook.live.com/mail/ outlook
+Icon=wonda-web-mail
+StartupWMClass=WondaWeb-outlook
+Categories=Office;X-Wonda-Microsoft;
+Keywords=microsoft;365;office;web;

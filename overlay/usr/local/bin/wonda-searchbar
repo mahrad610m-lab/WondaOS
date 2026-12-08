@@ -1,0 +1,6 @@
+#!/bin/sh
+# xfce4-genmon-plugin feed for the taskbar search bar (Win11-style "Search" pill, original art from scripts/gen-searchbar.py).
+# Click = Wonda Search flyout (its own window, not Start). Light/dark follow ~/.config/wonda/mode; wonda-theme refreshes
+# this plugin on a mode switch, so the 10-minute poll is only a fallback (no idle cost).
+m=light; [ "$(cat $HOME/.config/wonda/mode 2>/dev/null)" = dark ] && m=dark
+echo "<img>/usr/share/wonda/searchbar/search-$m.png</img><click>/usr/local/bin/wonda-search</click><tool>Search</tool>"

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Wine+ Game Setup
+Comment=Run Windows games and apps with Wine, DXVK and VKD3D-Proton
+Exec=/usr/local/bin/wineplus
+Icon=wonda-wineplus
+Terminal=false
+Categories=Game;Utility;
+Keywords=wine;windows;exe;games;dxvk;

@@ -1,0 +1,133 @@
+#!/usr/bin/python3
+"""WondaOS app branding (re-run after every apt/dpkg run by /etc/apt/apt.conf.d/99wonda-brand; idempotent).
+Users see Windows-style names, not the upstream Linux/Xfce ones:
+ - start menu / search names (File Explorer, Notepad, Photos, Calculator, Terminal ...), localized Name[xx] dropped
+   so every language shows the same name; duplicate or developer-only entries hidden (NoDisplay)
+ - window titles / About text: same-length in-place string swaps in the program binaries (exact, whole C strings
+   only; padded with NUL), e.g. Notepad's title "Untitled - Notepad" instead of "... - Mousepad".
+Upstream copyright / credits lines are left as they are."""
+import os, re, sys, glob
+
+ROOT = sys.argv[1] if len(sys.argv) > 1 else "/"
+APPS = os.path.join(ROOT, "usr/share/applications")
+
+RENAME = {   # desktop file -> (Name, GenericName or None)
+    "thunar.desktop": ("File Explorer", "File Explorer"),
+    "org.xfce.mousepad.desktop": ("Notepad", "Text editor"),
+    "org.xfce.ristretto.desktop": ("Photos", "Image viewer"),
+    "galculator.desktop": ("Calculator", "Calculator"),
+    "xfce4-terminal.desktop": ("Terminal", "Terminal"),
+    "org.pulseaudio.pavucontrol.desktop": ("Volume mixer", None),
+    "xfce4-power-manager-settings.desktop": ("Power & battery", None),
+    "xfce4-notifyd-config.desktop": ("Notification settings", None),
+    "xfce-display-settings.desktop": ("Display settings", None),
+    "xfce-keyboard-settings.desktop": ("Keyboard settings", None),
+    "xfce-mouse-settings.desktop": ("Mouse & touchpad", None),
+    "xfce4-accessibility-settings.desktop": ("Accessibility settings", None),
+    "nm-connection-editor.desktop": ("Network connections", None),
+    "chromium.desktop": ("Chromium", None),
+}
+HIDE = [  # duplicates of File Explorer / Settings / Terminal, or developer tools
+    "xfce4-file-manager.desktop", "xfce4-web-browser.desktop", "xfce4-mail-reader.desktop", "xfce4-terminal-emulator.desktop",
+    "xfce-settings-manager.desktop", "xfce4-about.desktop", "xfce4-settings-editor.desktop", "xfce-wmtweaks-settings.desktop",
+    "xfce-workspaces-settings.desktop", "xfce-session-settings.desktop", "panel-preferences.desktop", "xfce4-color-settings.desktop",
+    "xfce-ui-settings.desktop", "xfce-wm-settings.desktop", "xfce-backdrop-settings.desktop", "xfce4-mime-settings.desktop",
+    "xfce4-session-logout.desktop", "thunar-settings.desktop", "thunar-bulk-rename.desktop", "org.xfce.mousepad-settings.desktop",
+    "xfce4-terminal-settings.desktop", "winetricks.desktop", "debian-xterm.desktop", "debian-uxterm.desktop", "xterm.desktop",
+    "uxterm.desktop", "display-im6.q16.desktop", "display-im7.q16.desktop", "vim.desktop", "htop.desktop",
+    "org.xfce.ristretto-settings.desktop", "xfce4-clipman.desktop", "xfce4-clipman-settings.desktop", "lstopo.desktop",
+    "org.xfce.xfdesktop.desktop", "wine.desktop", "wine-winecfg.desktop", "nm-applet.desktop", "chromium-browser.desktop"]
+
+# binary string swaps: file glob -> {old: new}; new must not be longer than old
+SWAPS = {
+    "usr/lib/*/libmousepad.so.0*": {
+        "Mousepad": "Notepad", "Mousepad Preferences": "Notepad Preferences", "Choose Mousepad Font": "Choose Notepad Font",
+        "Mousepad is quitting": "Notepad is quitting",
+        "Mousepad is a simple text editor for the Xfce desktop environment": "Notepad is a simple text editor for WondaOS",
+        "Some '%s*' files in directory '%s/Mousepad' do not correspond to any session backup anymore. They will not be deleted automatically: please do it manually to remove this warning.": None},
+    "usr/bin/ristretto": {"Image Viewer": "Photos", "Image Viewer Preferences": "Photos settings", "Quit Ristretto": "Quit Photos",
+                          "Ristretto is an image viewer for the Xfce desktop environment.": "Photos is the image viewer of WondaOS."},
+    "usr/bin/xfce4-terminal": {"Xfce Terminal": "Terminal", "Xfce Terminal Emulator": "Terminal", "Visit Xfce Terminal website": "Visit website"},
+    # galculator titles its window with its config-dir string minus the dot (".galculator"+1): swapping that one
+    # string gives the title "Calculator" (legacy ~/.galculator migration path becomes ~/.Calculator; harmless)
+    "usr/bin/galculator": {".galculator": ".Calculator"},
+    "usr/bin/thunar": {"Thunar Preferences": "Explorer options", "Close all Thunar windows": "Close all windows",
+                       "Edit Thunar's Preferences": "Edit Explorer options", "Display Thunar user manual": "Display the user manual"},
+}
+
+
+def edit_desktop(path, name=None, generic=None, hide=False):
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError:
+        return False
+    out, in_main = [], False
+    for l in lines:
+        if l.startswith("["): in_main = l.strip() == "[Desktop Entry]"
+        if in_main and name and (re.match(r"^Name(\[[^\]]+\])?=", l) or re.match(r"^X-GNOME-FullName(\[[^\]]+\])?=", l)):
+            if l.startswith("Name="): out.append("Name=" + name)
+            continue
+        if in_main and generic and re.match(r"^GenericName(\[[^\]]+\])?=", l):
+            if l.startswith("GenericName="): out.append("GenericName=" + generic)
+            continue
+        if in_main and hide and l.startswith("NoDisplay="):
+            continue
+        out.append(l)
+    if hide:
+        i = out.index("[Desktop Entry]") + 1 if "[Desktop Entry]" in out else 0
+        out.insert(i, "NoDisplay=true")
+    new = "\n".join(out) + "\n"
+    if new != "\n".join(lines) + "\n":
+        open(path, "w", encoding="utf-8").write(new)
+    return True
+
+
+def swap_strings(path, table):
+    try:
+        d = bytearray(open(path, "rb").read())
+    except OSError:
+        return 0
+    n = 0
+    for old, new in table.items():
+        if new is None: continue
+        o, nw = old.encode(), new.encode()
+        assert len(nw) <= len(o), (old, new)
+        pat = b"\0" + o + b"\0"
+        rep = b"\0" + nw + b"\0" * (len(o) - len(nw) + 1)
+        i = d.find(pat)
+        while i >= 0:
+            d[i:i + len(pat)] = rep; n += 1
+            i = d.find(pat, i + 1)
+    if n:
+        tmp = path + ".wonda-tmp"
+        open(tmp, "wb").write(d); os.chmod(tmp, os.stat(path).st_mode); os.replace(tmp, path)
+    return n
+
+
+def main():
+    for f, (name, gen) in RENAME.items():
+        edit_desktop(os.path.join(APPS, f), name, gen)
+    for f in HIDE:
+        p = os.path.join(APPS, f)
+        if os.path.exists(p):
+            s = open(p, encoding="utf-8", errors="replace").read()
+            if "\nNoDisplay=true" not in s: edit_desktop(p, hide=True)
+    # Calculator window title (galculator otherwise shows its program name)
+    ui = os.path.join(ROOT, "usr/share/galculator/ui/main_frame.ui")
+    try:
+        u = open(ui).read()
+        if '<property name="title"' not in u.split('id="main_window"', 1)[1].split("<child", 1)[0]:
+            u = u.replace('<object class="GtkWindow" id="main_window">', '<object class="GtkWindow" id="main_window">\n    <property name="title">Calculator</property>', 1)
+            open(ui, "w").write(u)
+    except (OSError, IndexError):
+        pass
+    total = 0
+    for g, table in SWAPS.items():
+        for p in glob.glob(os.path.join(ROOT, g)):
+            if os.path.islink(p): continue
+            total += swap_strings(p, table)
+    print(f"wonda-brand-apps: {total} strings swapped")
+
+
+if __name__ == "__main__":
+    main()

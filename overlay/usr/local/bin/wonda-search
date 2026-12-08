@@ -1,0 +1,341 @@
+#!/usr/bin/python3
+"""Wonda Search - Windows 11-style search flyout for WondaOS (GTK3, original code). Separate from Start.
+Opened by the taskbar search bar (genmon plugin, wonda-searchbar feed) and Super+S. Nothing stays in memory
+when it is closed. Search box on top; empty query = Top apps / Recent / Quick searches; typing = results grouped
+Best match / Apps / Files / Settings / Search the web.
+  wonda-search            toggle the flyout
+  wonda-search TEXT       open it with TEXT already typed (screenshots / tests)"""
+import os, sys, signal, subprocess, time
+import xml.etree.ElementTree as ET
+from urllib.parse import unquote, urlparse, quote_plus
+
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+PIDF = os.path.join(RUN, "wonda-search.pid")
+try:   # second click on the search bar closes the open flyout
+    old = int(open(PIDF).read())
+    if old != os.getpid() and os.path.exists(f"/proc/{old}") and "wonda-search" in open(f"/proc/{old}/cmdline").read():
+        os.kill(old, signal.SIGTERM); sys.exit(0)
+except (OSError, ValueError):
+    pass
+open(PIDF, "w").write(str(os.getpid()))
+try:   # Start and Search never overlap (Windows 11 closes one when the other opens)
+    sp = int(open(os.path.join(RUN, "wonda-start.pid")).read())
+    if "wonda-start" in open(f"/proc/{sp}/cmdline").read(): os.kill(sp, signal.SIGTERM)
+except (OSError, ValueError):
+    pass
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, Gio, GLib, Pango
+sys.path.insert(0, "/usr/local/lib/wonda")
+try:
+    import wondamotion
+except Exception:
+    wondamotion = None
+
+CSS = b"""
+* { font-family: "Selawik", "Noto Sans"; }
+window.wsearch { background: transparent; }
+.panel { background: rgba(243,243,243,0.82); border: 1px solid rgba(0,0,0,0.10); border-radius: 10px; }
+.panel.solid { background: #F3F3F3; }
+entry.search { background: #FFFFFF; border: 1px solid #E0E0E0; border-bottom: 2px solid #0067C0; border-radius: 18px;
+               padding: 7px 14px; min-height: 22px; font-size: 11pt; box-shadow: none; }
+.hdr { font-weight: 600; font-size: 10.5pt; color: #1b1b1b; }
+button.tile { background: transparent; border: none; border-radius: 6px; padding: 8px 2px; box-shadow: none; background-image: none; }
+button.tile:hover { background: rgba(255,255,255,0.85); }
+button.tile label { font-size: 9pt; color: #1b1b1b; }
+button.row { background: transparent; border: none; border-radius: 6px; padding: 6px 8px; box-shadow: none; background-image: none; }
+button.row:hover, button.row:focus { background: rgba(255,255,255,0.85); }
+button.chip { background: #FFFFFF; border: 1px solid #E5E5E5; border-radius: 16px; padding: 4px 12px; box-shadow: none; background-image: none; }
+button.chip:hover { background: #F9F9F9; }
+button.chip label { font-size: 9pt; color: #1b1b1b; }
+.best { background: rgba(255,255,255,0.85); border: 1px solid rgba(0,0,0,0.07); border-radius: 8px; padding: 18px; }
+.bestname { font-size: 13pt; font-weight: 600; color: #1b1b1b; }
+.sub { color: #616161; font-size: 8.5pt; }
+.empty { color: #707070; font-size: 9pt; }
+button.open { background: #0067C0; color: #FFFFFF; border: none; border-radius: 6px; padding: 5px 18px; box-shadow: none; background-image: none; }
+button.open label { color: #FFFFFF; }
+scrolledwindow.page, scrolledwindow.page viewport { background: transparent; border: none; }
+scrolledwindow undershoot, scrolledwindow overshoot { background: none; background-image: none; border: none; box-shadow: none; }
+scrollbar slider { min-width: 4px; border-radius: 2px; }
+"""
+
+TOP_APPS = ["chromium.desktop", "google-chrome.desktop", "thunar.desktop", "org.xfce.mousepad.desktop", "wonda-settings.desktop",
+            "xfce4-terminal.desktop", "wonda-store.desktop", "org.xfce.ristretto.desktop", "galculator.desktop"]
+# Settings index: (title, page, words) -> wonda-settings PAGE
+SETTINGS = [("Wi-Fi and network", "network", "wifi wi-fi network internet ethernet airplane"),
+            ("Bluetooth & devices", "bluetooth", "bluetooth devices mouse printer"),
+            ("Background", "personal", "background wallpaper picture desktop"),
+            ("Colours and dark mode", "personal", "dark light mode theme colour color accent personalization"),
+            ("Taskbar", "personal", "taskbar alignment"),
+            ("Sound", "system", "sound volume audio speaker"),
+            ("Display and night light", "system", "display screen resolution night light brightness"),
+            ("Notifications and do not disturb", "system", "notifications do not disturb focus"),
+            ("Storage", "system", "storage disk space"),
+            ("Default apps", "apps", "default apps browser apps"),
+            ("Accounts and password", "accounts", "account user password sign-in picture"),
+            ("Date & time", "time", "time date clock time zone timezone"),
+            ("Keyboard and language", "time", "keyboard language region layout"),
+            ("Windows apps (.exe)", "winapps", "windows apps exe wine games"),
+            ("Accessibility and animation effects", "access", "accessibility animation effects text size zoom sticky"),
+            ("Update", "update", "update upgrade"),
+            ("About this PC", "about", "about version everest pc name specs")]
+QUICK = ["Weather today", "Top news", "Time zones", "Unit converter", "Translate"]
+W, H, GAP, TRAVEL = 680, 560, 12, 90
+HOME = os.path.expanduser("~")
+
+
+def engine_url(q):
+    try:
+        e = open(os.path.expanduser("~/.config/wonda/search-engine")).read().strip()
+    except OSError:
+        e = "https://www.google.com/search?q=%s"
+    return e.replace("%s", quote_plus(q))
+
+
+def web(q):
+    subprocess.Popen(["xdg-open", engine_url(q)], start_new_session=True)
+
+
+def all_apps():
+    seen, out = set(), []
+    for a in sorted((a for a in Gio.AppInfo.get_all() if a.should_show()), key=lambda a: a.get_display_name().lower()):
+        if a.get_display_name() not in seen: seen.add(a.get_display_name()); out.append(a)
+    return out
+
+
+def recent_files(n=6):
+    items = []
+    try:
+        for b in ET.parse(os.path.join(HOME, ".local/share/recently-used.xbel")).getroot().iter("bookmark"):
+            u = b.get("href", "")
+            if u.startswith("file://"):
+                p = unquote(urlparse(u).path)
+                if os.path.exists(p): items.append((b.get("modified") or b.get("visited") or "", p))
+    except (OSError, ET.ParseError):
+        return []
+    items.sort(reverse=True)
+    return [p for _, p in items[:n]]
+
+
+def index_files(limit=4000, depth=5):
+    out = []
+    for root, dirs, files in os.walk(HOME):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("snap", "node_modules")]
+        if root[len(HOME):].count(os.sep) >= depth: dirs[:] = []
+        for f in files + dirs:
+            if not f.startswith("."): out.append(os.path.join(root, f))
+        if len(out) > limit: break
+    return out
+
+
+def icon(gicon, size):
+    im = Gtk.Image.new_from_gicon(gicon or Gio.ThemedIcon.new("application-x-executable"), Gtk.IconSize.DIALOG)
+    im.set_pixel_size(size); return im
+
+
+def named(name, size):
+    im = Gtk.Image.new_from_icon_name(name, Gtk.IconSize.DIALOG); im.set_pixel_size(size); return im
+
+
+class Search(Gtk.Window):
+    def __init__(self, text=""):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.get_style_context().add_class("wsearch")
+        self.set_decorated(False); self.set_skip_taskbar_hint(True); self.set_skip_pager_hint(True)
+        self.set_keep_above(True); self.set_type_hint(Gdk.WindowTypeHint.DIALOG); self.set_resizable(False)
+        self.set_title("Search"); self.set_wmclass("wonda-search", "Wonda-search")
+        scr = self.get_screen(); vis = scr.get_rgba_visual()
+        comp = vis is not None and scr.is_composited()
+        if comp: self.set_visual(vis); self.set_app_paintable(True)
+        mon = Gdk.Display.get_default().get_primary_monitor() or Gdk.Display.get_default().get_monitor(0)
+        g = mon.get_geometry()
+        h = min(H, int((g.height - 60) * 0.85)); self.h = h
+        self.set_size_request(W, h + GAP)
+        self.move(g.x + (g.width - W) // 2, g.y + g.height - 48 - GAP - h)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); outer.get_style_context().add_class("panel")
+        try:
+            import wondamica; wondamica.attach(outer, 10)
+        except Exception as _e:
+            print("mica:", _e, file=sys.stderr)
+        if not comp: outer.get_style_context().add_class("solid")
+        outer.set_margin_bottom(GAP); outer.set_size_request(W, h); self.add(outer)
+        self.motion = wondamotion.Flyout(self, travel=TRAVEL) if wondamotion else None
+        self.connect("realize", self.on_realize)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=20)
+        outer.pack_start(body, True, True, 0)
+        self.entry = Gtk.SearchEntry(placeholder_text="Type here to search apps, files, settings and the web")
+        self.entry.get_style_context().add_class("search")
+        self.entry.connect("search-changed", self.on_changed); self.entry.connect("activate", self.on_activate)
+        body.pack_start(self.entry, False, False, 0)
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
+        body.pack_start(self.stack, True, True, 0)
+        self.stack.add_named(self.page(self.build_home()), "home")
+        self.res = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.stack.add_named(self.page(self.res), "results")
+        self.apps = all_apps(); self.files = None; self.first = None
+        self.connect("key-press-event", self.on_key)
+        self.had_focus = False
+        self.connect("focus-in-event", lambda *_: setattr(self, "had_focus", True))
+        self.connect("focus-out-event", lambda *_: (GLib.timeout_add(120, self.close_if_unfocused), False)[1])
+        self.connect("destroy", Gtk.main_quit)
+        self.show_all(); self.present(); self.entry.grab_focus()
+        GLib.timeout_add(150, lambda: (self.get_window() and self.get_window().focus(Gdk.CURRENT_TIME), False)[1])
+        GLib.idle_add(self.load_files)
+        if text: self.entry.set_text(text)
+
+    def page(self, child):
+        sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); sw.get_style_context().add_class("page")
+        sw.add(child); return sw
+
+    def on_realize(self, *_):
+        try:
+            import cairo
+            self.input_shape_combine_region(cairo.Region(cairo.RectangleInt(0, 0, W, self.h)))
+        except Exception:
+            pass
+
+    def load_files(self):
+        self.files = index_files()
+        if self.entry.get_text().strip(): self.on_changed(self.entry)
+        return False
+
+    def hdr(self, box, text):
+        l = Gtk.Label(label=text, xalign=0, margin_start=6, margin_top=6); l.get_style_context().add_class("hdr"); box.pack_start(l, False, False, 2)
+
+    # ---- empty query
+    def build_home(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.hdr(box, "Top apps")
+        fb = Gtk.FlowBox(max_children_per_line=6, min_children_per_line=6, homogeneous=True, selection_mode=Gtk.SelectionMode.NONE)
+        n = 0
+        for i in TOP_APPS:
+            try: a = Gio.DesktopAppInfo.new(i)
+            except TypeError: a = None
+            if a and n < 6: fb.add(self.tile(a)); n += 1
+        box.pack_start(fb, False, False, 0)
+        self.hdr(box, "Recent")
+        rec = recent_files(5)
+        for p in rec: box.pack_start(self.file_row(p), False, False, 0)
+        if not rec:
+            e = Gtk.Label(label="Files you open will show up here.", xalign=0, margin_start=8); e.get_style_context().add_class("empty")
+            box.pack_start(e, False, False, 0)
+        self.hdr(box, "Quick searches")
+        qb = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=5, column_spacing=6, row_spacing=6)
+        for q in QUICK:
+            b = Gtk.Button(); b.get_style_context().add_class("chip")
+            h = Gtk.Box(spacing=6); h.pack_start(named("system-search-symbolic", 14), False, False, 0); h.pack_start(Gtk.Label(label=q), False, False, 0)
+            b.add(h); b.connect("clicked", lambda _b, x=q: (web(x), self.dismiss())); qb.add(b)
+        box.pack_start(qb, False, False, 0)
+        return box
+
+    def tile(self, a):
+        b = Gtk.Button(); b.get_style_context().add_class("tile"); b.set_tooltip_text(a.get_display_name())
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        v.pack_start(icon(a.get_icon(), 36), False, False, 0)
+        v.pack_start(Gtk.Label(label=a.get_display_name(), max_width_chars=11, ellipsize=Pango.EllipsizeMode.END), False, False, 0)
+        b.add(v); b.connect("clicked", lambda *_: self.launch(a)); return b
+
+    def row(self, img, title, sub, cb):
+        b = Gtk.Button(); b.get_style_context().add_class("row")
+        h = Gtk.Box(spacing=12); h.pack_start(img, False, False, 0)
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        v.pack_start(Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=60), False, False, 0)
+        if sub:
+            s = Gtk.Label(label=sub, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=70); s.get_style_context().add_class("sub")
+            v.pack_start(s, False, False, 0)
+        h.pack_start(v, True, True, 0); b.add(h); b.connect("clicked", lambda *_: cb()); return b
+
+    def file_row(self, p):
+        ct, _ = Gio.content_type_guess(p, None)
+        gi_ = Gio.ThemedIcon.new("folder") if os.path.isdir(p) else Gio.content_type_get_icon(ct)
+        return self.row(icon(gi_, 26), os.path.basename(p), os.path.dirname(p).replace(HOME, "~") or "~",
+                        lambda: (Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(p).get_uri(), None), self.dismiss()))
+
+    # ---- results
+    def on_changed(self, e):
+        q = e.get_text().strip().lower()
+        if not q:
+            self.stack.set_visible_child_name("home"); return
+        for c in self.res.get_children(): self.res.remove(c)
+        apps = [a for a in self.apps if q in a.get_display_name().lower() or q in (a.get_description() or "").lower()
+                or any(q in k.lower() for k in (a.get_keywords() or []))]
+        apps.sort(key=lambda a: (not a.get_display_name().lower().startswith(q), a.get_display_name().lower()))
+        sets = [s for s in SETTINGS if q in s[0].lower() or any(w.startswith(q) for w in s[2].split())]
+        files = [p for p in (self.files or []) if q in os.path.basename(p).lower()][:6]
+        self.first = None
+        if apps:
+            a = apps[0]; self.first = lambda: self.launch(a)
+            best = Gtk.Box(spacing=16); best.get_style_context().add_class("best")
+            best.pack_start(icon(a.get_icon(), 56), False, False, 0)
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+            n = Gtk.Label(label=a.get_display_name(), xalign=0); n.get_style_context().add_class("bestname"); v.pack_start(n, False, False, 0)
+            s = Gtk.Label(label="App", xalign=0); s.get_style_context().add_class("sub"); v.pack_start(s, False, False, 0)
+            best.pack_start(v, True, True, 0)
+            ob = Gtk.Button(label="Open", valign=Gtk.Align.CENTER); ob.get_style_context().add_class("open"); ob.connect("clicked", lambda *_: self.launch(a))
+            best.pack_end(ob, False, False, 0)
+            self.hdr(self.res, "Best match"); self.res.pack_start(best, False, False, 0)
+        if len(apps) > 1:
+            self.hdr(self.res, "Apps")
+            for a in apps[1:7]: self.res.pack_start(self.row(icon(a.get_icon(), 26), a.get_display_name(), a.get_description() or "", lambda a=a: self.launch(a)), False, False, 0)
+        if files:
+            self.hdr(self.res, "Files")
+            for p in files: self.res.pack_start(self.file_row(p), False, False, 0)
+            if not self.first: self.first = lambda p=files[0]: (Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(p).get_uri(), None), self.dismiss())
+        if sets:
+            self.hdr(self.res, "Settings")
+            for t, pid, _w in sets[:5]:
+                self.res.pack_start(self.row(named("preferences-system-symbolic", 22), t, "Settings", lambda pid=pid: self.run(["/usr/local/bin/wonda-settings", pid])), False, False, 0)
+            if not self.first: self.first = lambda pid=sets[0][1]: self.run(["/usr/local/bin/wonda-settings", pid])
+        self.hdr(self.res, "Search the web")
+        t = e.get_text().strip()
+        self.res.pack_start(self.row(named("web-browser-symbolic", 22), f"{t} - See web results", "Opens in your browser",
+                                     lambda: (web(t), self.dismiss())), False, False, 0)
+        if not self.first: self.first = lambda: (web(t), self.dismiss())
+        self.res.show_all(); self.stack.set_visible_child_name("results")
+
+    def on_activate(self, *_):
+        if self.first and self.entry.get_text().strip(): self.first()
+
+    def on_key(self, _w, ev):
+        if ev.keyval == Gdk.KEY_Escape:
+            if self.entry.get_text(): self.entry.set_text("")
+            else: self.dismiss()
+            return True
+        return False
+
+    def close_if_unfocused(self):
+        if self.had_focus and not self.is_active(): self.dismiss()
+        return False
+
+    def launch(self, a):
+        try: a.launch([], Gdk.Display.get_default().get_app_launch_context())
+        except GLib.Error as e: print(e, file=sys.stderr)
+        self.dismiss()
+
+    def run(self, cmd):
+        subprocess.Popen(cmd, start_new_session=True); self.dismiss()
+
+    def dismiss(self):
+        if getattr(self, "closing", False): return
+        self.closing = True
+        if self.motion: self.motion.leave(self.destroy)
+        else: self.destroy()
+
+
+if __name__ == "__main__":
+    try:
+        import wondastyle; _css = wondastyle.css
+    except ImportError:
+        _css = lambda c: c
+    p = Gtk.CssProvider(); p.load_from_data(_css(CSS))
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    _win = Search(" ".join(a for a in sys.argv[1:] if not a.startswith("--")))
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda *_: (_win.dismiss(), False)[1])
+    try:
+        Gtk.main()
+    finally:
+        try:
+            if int(open(PIDF).read()) == os.getpid(): os.remove(PIDF)
+        except (OSError, ValueError):
+            pass

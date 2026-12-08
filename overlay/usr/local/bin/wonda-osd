@@ -1,0 +1,132 @@
+#!/usr/bin/python3
+"""Wonda volume / brightness flyout (original code): a small Windows 11-style pill above the taskbar centre that
+slides up (Fluent decelerate, 333 ms), shows the level and slides away after 1.6 s. Bound to the volume keys.
+  wonda-osd up|down|mute            change the PipeWire volume (wpctl) and show the flyout
+  wonda-osd bright-up|bright-down   change backlight brightness (brightnessctl if present) and show it
+A second key press while the flyout is open updates it in place (SIGUSR1) instead of opening another one."""
+import os, sys, signal, subprocess
+ACT = sys.argv[1] if len(sys.argv) > 1 else "show"
+
+
+def run(c):
+    try:
+        return subprocess.run(c, capture_output=True, text=True, timeout=4).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+if ACT == "up": run(["wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SINK@", "5%+"]); run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
+elif ACT == "down": run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"])
+elif ACT == "mute": run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+if ACT in ("up", "down"):   # Win11-style volume tick (respects DND / Focus / sounds off inside wonda-sound)
+    import subprocess as _sp; _sp.Popen(["/usr/local/bin/wonda-sound", "audio-volume-change"], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL, start_new_session=True)
+elif ACT == "bright-up": run(["brightnessctl", "set", "+10%"])
+elif ACT == "bright-down": run(["brightnessctl", "set", "10%-"])
+KIND = "bright" if ACT.startswith("bright") else "vol"
+
+PIDF = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wonda-osd.pid")
+try:
+    old = int(open(PIDF).read())
+    if old != os.getpid() and os.path.exists(f"/proc/{old}") and "wonda-osd" in open(f"/proc/{old}/cmdline").read():
+        open(PIDF + ".kind", "w").write(KIND); os.kill(old, signal.SIGUSR1); sys.exit(0)
+except (OSError, ValueError):
+    pass
+open(PIDF, "w").write(str(os.getpid()))
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib
+sys.path.insert(0, "/usr/local/lib/wonda")
+try:
+    import wondamotion
+except Exception:
+    wondamotion = None
+
+CSS = b"""
+* { font-family: "Selawik", "Noto Sans"; }
+window.osd { background: transparent; }
+.pill { background: rgba(243,243,243,0.96); border: 1px solid rgba(0,0,0,0.10); border-radius: 8px; padding: 10px 16px; }
+.pill.dark { background: rgba(44,44,44,0.96); border-color: rgba(255,255,255,0.08); }
+.pill.dark label, .pill.dark image { color: #FFFFFF; }
+levelbar trough { min-height: 4px; border-radius: 2px; background: #8A8A8A; border: none; padding: 0; }
+levelbar block.filled { background: #0067C0; border-radius: 2px; border: none; }
+levelbar block.empty { background: transparent; border: none; }
+label.num { font-size: 10pt; min-width: 28px; }
+"""
+
+
+def level():
+    if KIND_NOW[0] == "bright":
+        cur, mx = run(["brightnessctl", "get"]), run(["brightnessctl", "max"])
+        v = int(cur) / max(1, int(mx)) if cur.isdigit() and mx.isdigit() else 1.0
+        return v, False, "display-brightness-symbolic"
+    out = run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])          # "Volume: 0.40 [MUTED]"
+    try:
+        v = float(out.split()[1])
+    except (IndexError, ValueError):
+        v = 0.0
+    muted = "MUTED" in out
+    v3 = v ** (1 / 3) if v > 0 else 0.0       # wpctl is linear amplitude; show the cubic (perceived) level like pavucontrol
+    icon = "audio-volume-muted-symbolic" if muted or v3 == 0 else ("audio-volume-low-symbolic" if v3 < 0.34 else
+           "audio-volume-medium-symbolic" if v3 < 0.67 else "audio-volume-high-symbolic")
+    return min(1.0, v3), muted, icon
+
+
+KIND_NOW = [KIND]
+
+
+class OSD(Gtk.Window):
+    def __init__(self):
+        super().__init__(type=Gtk.WindowType.POPUP)
+        self.get_style_context().add_class("osd")
+        scr = self.get_screen(); vis = scr.get_rgba_visual()
+        if vis is not None and scr.is_composited(): self.set_visual(vis); self.set_app_paintable(True)
+        self.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
+        box = Gtk.Box(spacing=12); box.get_style_context().add_class("pill"); box.set_margin_bottom(12)
+        try:
+            import wondastyle
+            if wondastyle.mode() == "dark": box.get_style_context().add_class("dark")
+        except Exception:
+            pass
+        self.img = Gtk.Image(); self.img.set_pixel_size(20)
+        self.bar = Gtk.LevelBar(); self.bar.set_size_request(150, -1); self.bar.set_valign(Gtk.Align.CENTER)
+        self.num = Gtk.Label(); self.num.get_style_context().add_class("num")
+        for w in (self.img, self.bar, self.num): box.pack_start(w, w is self.bar, True, 0)
+        self.add(box)
+        self.motion = wondamotion.Flyout(self, travel=40) if wondamotion else None
+        self.update(); self.show_all()
+        mon = Gdk.Display.get_default().get_primary_monitor() or Gdk.Display.get_default().get_monitor(0)
+        g = mon.get_geometry(); w, h = self.get_size()
+        self.move(g.x + (g.width - w) // 2, g.y + g.height - 48 - h)
+        self.timer = GLib.timeout_add(1600, self.out)
+
+    def update(self):
+        v, muted, icon = level()
+        self.img.set_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR); self.img.set_pixel_size(20)
+        self.bar.set_value(0 if muted else v); self.num.set_text(str(int(round(v * 100))))
+
+    def poke(self):
+        try:
+            KIND_NOW[0] = open(PIDF + ".kind").read().strip()
+        except OSError:
+            pass
+        self.update(); GLib.source_remove(self.timer); self.timer = GLib.timeout_add(1600, self.out)
+        return True
+
+    def out(self):
+        if self.motion: self.motion.leave(Gtk.main_quit)
+        else: Gtk.main_quit()
+        return False
+
+
+p = Gtk.CssProvider(); p.load_from_data(CSS)
+Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+w = OSD()
+GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, w.poke)
+try:
+    Gtk.main()
+finally:
+    try:
+        if int(open(PIDF).read()) == os.getpid(): os.remove(PIDF)
+    except (OSError, ValueError):
+        pass

@@ -1,0 +1,11 @@
+/* WondaOS 2026-12-08: taskbar search bar pill (genmon-25 -> wonda-search) */
+#genmon-25 button, #genmon-25 .button { background: none; background-image: none; border: none; box-shadow: none; padding: 0 2px; min-height: 0; min-width: 0; outline: none; }
+#genmon-25 button:hover image { -gtk-icon-effect: highlight; }
+#genmon-25 button:active image { -gtk-icon-transform: scale(0.97); }
+/* Alt+Tab switcher: acrylic-like rounded sheet, accent ring on the selected window */
+#xfwm-tabwin { background-color: rgba(243,243,243,0.90); border: 1px solid rgba(0,0,0,0.08); border-radius: 12px; padding: 14px; }
+#xfwm-tabwin button { border-radius: 8px; border: 2px solid transparent; background: transparent; background-image: none; box-shadow: none; padding: 6px; }
+#xfwm-tabwin button:hover { background-color: rgba(0,0,0,0.05); }
+#xfwm-tabwin button:checked, #xfwm-tabwin button:focus { border-color: #0067C0; background-color: rgba(0,0,0,0.05); }
+/* right-click menus: Win11-style rounded items */
+menu menuitem, .menu menuitem { border-radius: 4px; padding: 6px 12px; margin: 0 4px; }

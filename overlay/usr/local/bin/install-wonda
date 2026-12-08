@@ -1,0 +1,21 @@
+#!/bin/sh
+# Launch the WondaOS installer (Calamares) as root from the live session.
+# Root needs DISPLAY + XAUTHORITY (or an xhost grant) to open a window on the user's X server.
+: "${DISPLAY:=:0}"
+[ -n "$XAUTHORITY" ] && [ -r "$XAUTHORITY" ] || XAUTHORITY="$HOME/.Xauthority"
+export DISPLAY XAUTHORITY
+pgrep -x calamares >/dev/null && exit 0
+# Win11 Setup-style soft blurred backdrop + rounded borderless card (runs as the user, exits with Calamares)
+[ -z "$WONDA_KIOSK" ] && [ "$(id -u)" != 0 ] && command -v wonda-setup-backdrop >/dev/null && { wonda-setup-backdrop >/tmp/wonda-setup-backdrop.log 2>&1 & }
+xhost +si:localuser:root >/dev/null 2>&1
+LOG=/tmp/calamares.log
+# TEST ISO only: the "Test Wonda" button (sidebar QML) signals the backdrop through a file in /tmp
+XHR=""; grep -q WONDA-TEST-BUTTON /etc/calamares/branding/wonda/calamares-sidebar.qml 2>/dev/null && XHR="QML_XHR_ALLOW_FILE_WRITE=1"
+rm -f /tmp/wonda-test-wonda 2>/dev/null
+RUN="mkdir -p -m 0700 /tmp/runtime-root; exec env DISPLAY=$DISPLAY XAUTHORITY=$XAUTHORITY XDG_RUNTIME_DIR=/tmp/runtime-root QT_QPA_PLATFORM=xcb LANG=${LANG:-en_US.UTF-8} $XHR calamares -D 6"
+if [ "$(id -u)" = 0 ]; then sh -c "$RUN" >"$LOG" 2>&1; exit $?; fi
+if sudo -n true 2>/dev/null; then
+  sudo -n -E sh -c "$RUN" >"$LOG" 2>&1
+else
+  pkexec env DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" sh -c "$RUN" >"$LOG" 2>&1
+fi

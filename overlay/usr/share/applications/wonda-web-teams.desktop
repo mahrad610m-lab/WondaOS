@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Teams
+GenericName=Chat and meetings
+Comment=Chat and meetings (web app, opens in its own window; Microsoft account sign-in on Microsoft's site)
+Exec=/usr/local/bin/wonda-webapp https://teams.live.com/ teams
+Icon=wonda-web-chat
+StartupWMClass=WondaWeb-teams
+Categories=Office;X-Wonda-Microsoft;
+Keywords=microsoft;365;office;web;

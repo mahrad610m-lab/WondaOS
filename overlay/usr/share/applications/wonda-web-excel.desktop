@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Excel
+GenericName=Spreadsheets
+Comment=Spreadsheets (web app, opens in its own window; Microsoft account sign-in on Microsoft's site)
+Exec=/usr/local/bin/wonda-webapp https://www.microsoft365.com/launch/excel excel
+Icon=wonda-web-sheets
+StartupWMClass=WondaWeb-excel
+Categories=Office;X-Wonda-Microsoft;
+Keywords=microsoft;365;office;web;

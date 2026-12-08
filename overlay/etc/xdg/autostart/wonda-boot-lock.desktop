@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=WondaOS lock screen at start-up
+Comment=Shows the lock screen once after an automatic sign-in (live session / autologin), like Windows
+Exec=sh -c 'grep -qs "^autologin-user=" /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf && exec /usr/local/bin/wonda-lock --boot'
+NoDisplay=true

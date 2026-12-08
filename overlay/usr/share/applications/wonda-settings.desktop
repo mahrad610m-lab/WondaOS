@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Comment=Change system, network, personalization and account settings
+Exec=/usr/local/bin/wonda-settings
+Icon=gnome-settings
+Categories=Settings;System;
+Keywords=control;panel;preferences;wifi;theme;dark;wallpaper;

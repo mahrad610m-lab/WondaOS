@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PowerPoint
+GenericName=Presentations
+Comment=Presentations (web app, opens in its own window; Microsoft account sign-in on Microsoft's site)
+Exec=/usr/local/bin/wonda-webapp https://www.microsoft365.com/launch/powerpoint powerpoint
+Icon=wonda-web-slides
+StartupWMClass=WondaWeb-powerpoint
+Categories=Office;X-Wonda-Microsoft;
+Keywords=microsoft;365;office;web;

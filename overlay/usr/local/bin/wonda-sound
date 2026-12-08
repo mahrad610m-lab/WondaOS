@@ -1,0 +1,11 @@
+#!/bin/sh
+# wonda-sound NAME : play one event sound of the "wonda" XDG sound theme, quietly, unless Do not disturb is on,
+# event sounds are switched off (Settings, ~/.config/wonda/sounds = off) or Wonda Focus is on.
+n="$1"; f=/usr/share/sounds/wonda/stereo/$n.oga
+[ -f "$f" ] || exit 0
+[ "$(cat "$HOME/.config/wonda/sounds" 2>/dev/null)" = off ] && exit 0
+[ -e "$HOME/.config/wonda/focus" ] && exit 0
+[ "$(xfconf-query -c xfce4-notifyd -p /do-not-disturb 2>/dev/null)" = true ] && [ "$n" != desktop-login ] && exit 0
+if command -v pw-play >/dev/null; then exec pw-play --volume 0.8 "$f"
+elif command -v paplay >/dev/null; then exec paplay "$f"
+else exec canberra-gtk-play -f "$f"; fi

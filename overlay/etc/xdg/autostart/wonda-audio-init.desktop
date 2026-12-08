@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=WondaOS audio defaults
+Exec=/usr/local/bin/wonda-audio-init
+NoDisplay=true

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Task Manager
+Comment=See running apps, CPU and memory, and end tasks
+Exec=/usr/local/bin/wonda-taskmgr
+Icon=utilities-system-monitor
+Categories=System;Monitor;
+Keywords=process;kill;cpu;memory;performance;

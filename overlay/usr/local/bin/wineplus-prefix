@@ -1,0 +1,32 @@
+#!/bin/bash
+# Wine+ prefix setup: create/update a Wine prefix and switch DXVK / VKD3D-Proton on or off.
+# usage: wineplus-prefix PREFIX [--dxvk|--no-dxvk] [--vkd3d|--no-vkd3d]
+# DLLs come from /usr/share/wineplus/{dxvk,vkd3d-proton} (upstream release builds, installed at image build time).
+set -e
+P="$1"; shift || true
+[ -n "$P" ] || { echo "usage: $0 PREFIX [--dxvk|--no-dxvk] [--vkd3d|--no-vkd3d]"; exit 2; }
+DX=keep; VK=keep
+for a in "$@"; do case "$a" in --dxvk) DX=on;; --no-dxvk) DX=off;; --vkd3d) VK=on;; --no-vkd3d) VK=off;; esac; done
+export WINEPREFIX="$P" WINEDEBUG=-all
+mkdir -p "$P"
+if [ ! -f "$P/system.reg" ]; then echo "Creating Wine prefix $P (first time takes a while)…"; wineboot -i >/dev/null 2>&1 || true; wineserver -w || true; fi
+S32="$P/drive_c/windows/system32"; S64="$P/drive_c/windows/syswow64"
+ovr(){ wine reg add 'HKCU\Software\Wine\DllOverrides' /v "$1" /d "$2" /f >/dev/null 2>&1 || true; }
+inst(){ # inst SRCDIR64 SRCDIR32 dll...
+  local a=$1 b=$2; shift 2
+  for d in "$@"; do
+    [ -f "$a/$d.dll" ] && cp -f "$a/$d.dll" "$S32/"
+    [ -d "$S64" ] && [ -f "$b/$d.dll" ] && cp -f "$b/$d.dll" "$S64/"
+    ovr "$d" native
+  done
+}
+DXDLLS="d3d8 d3d9 d3d10core d3d11 dxgi"; VKDLLS="d3d12 d3d12core"
+D=/usr/share/wineplus/dxvk; V=/usr/share/wineplus/vkd3d-proton
+if [ $DX = on ]; then inst $D/x64 $D/x32 $DXDLLS; echo "DXVK enabled"; fi
+if [ $DX = off ]; then for d in $DXDLLS; do ovr $d builtin; done; echo "DXVK disabled (WineD3D)"; fi
+if [ $VK = on ]; then
+  if [ -d $V ]; then inst $V/x64 $V/x86 $VKDLLS; echo "VKD3D-Proton enabled"; else echo "VKD3D-Proton not included in this build"; fi
+fi
+if [ $VK = off ]; then for d in $VKDLLS; do ovr $d builtin; done; echo "VKD3D-Proton disabled"; fi
+wineserver -w 2>/dev/null || true
+echo "Prefix ready: $P"

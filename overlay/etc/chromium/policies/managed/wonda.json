@@ -1,0 +1,10 @@
+{
+  "MetricsReportingEnabled": false,
+  "SpellCheckServiceEnabled": false,
+  "UrlKeyedAnonymizedDataCollectionEnabled": false,
+  "PromotionalTabsEnabled": false,
+  "BackgroundModeEnabled": false,
+  "DefaultBrowserSettingEnabled": false,
+  "BrowserSignin": 1,
+  "HardwareAccelerationModeEnabled": true
+}

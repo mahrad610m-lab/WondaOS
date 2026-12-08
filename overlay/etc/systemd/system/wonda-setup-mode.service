@@ -1,0 +1,11 @@
+[Unit]
+Description=WondaOS: choose Setup kiosk or desktop session
+Before=lightdm.service display-manager.service
+ConditionPathExists=/run/live/medium
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wonda-setup-mode
+
+[Install]
+WantedBy=graphical.target

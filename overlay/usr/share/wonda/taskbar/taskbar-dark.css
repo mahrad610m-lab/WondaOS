@@ -1,0 +1,47 @@
+/* WondaOS Everest: Win11-style taskbar buttons. Rounded hover tile, pill under running apps (short grey = open in
+   background, wide accent = focused window) that grows/shrinks with a 250 ms decelerate transition, icon press
+   scale-down (83 ms), launch "jump" (icon hops up once when an app opens) and a small bounce on release. Pure GTK CSS:
+   no compositor needed, zero extra RAM. */
+#docklike-plugin button.group { border-radius: 6px; margin: 3px 2px; min-width: 40px; min-height: 36px; background-color: transparent;
+  background-image: none; background-repeat: no-repeat; background-position: center bottom; background-size: 0px 5px;
+  box-shadow: none; border: none;
+  transition: background-color 167ms cubic-bezier(0,0,0,1), box-shadow 167ms cubic-bezier(0,0,0,1), background-size 250ms cubic-bezier(0,0,0,1); }
+/* never a Win10 full-width bar: kill theme underline (border-image), square tile and :checked fill */
+#docklike-plugin button.group, #docklike-plugin button.group:checked, #docklike-plugin button.group:focus { border-image: none; outline: none; }
+#docklike-plugin button.group:checked { background-color: transparent; }
+.xfce4-panel.background .tasklist button, .xfce4-panel.background .tasklist button:checked { border-image: none; border-radius: 6px; }
+.xfce4-panel.background button, .xfce4-panel.background button:hover, .xfce4-panel.background button:checked,
+.xfce4-panel.background button:active { border-radius: 6px; border-image: none; }
+#docklike-plugin button.group.hover_group { background-color: rgba(255,255,255,0.06); }
+#docklike-plugin button.group.open_group { background-image: url("/usr/share/wonda/taskbar/pill-open-dark.svg"); background-size: 6px 5px;
+  animation: wonda-launch-tile 500ms linear 1; }
+#docklike-plugin button.group.active_group { background-color: rgba(255,255,255,0.10); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.06);
+  background-image: url("/usr/share/wonda/taskbar/pill-active-dark.svg"); background-size: 16px 5px; animation: wonda-launch-tile 500ms linear 1; }
+#docklike-plugin button.group.active_group.hover_group { background-color: rgba(255,255,255,0.14); }
+#docklike-plugin button.group image { -gtk-icon-transform: none; transition: -gtk-icon-transform 250ms cubic-bezier(0.13,1.62,0,0.92); }
+#docklike-plugin button.group:active image { -gtk-icon-transform: scale(0.82); transition: -gtk-icon-transform 83ms cubic-bezier(0,0,0,1); }
+#docklike-plugin button.group.open_group image { animation: wonda-launch 600ms cubic-bezier(0,0,0,1) 1; }
+#docklike-plugin button.group.active_group image { animation: wonda-launch 600ms cubic-bezier(0,0,0,1) 1; }
+@keyframes wonda-launch { 0% { -gtk-icon-transform: translateY(0px); } 30% { -gtk-icon-transform: translateY(-7px); }
+  55% { -gtk-icon-transform: translateY(0px); } 72% { -gtk-icon-transform: translateY(-2px); } 100% { -gtk-icon-transform: translateY(0px); } }
+@keyframes wonda-launch-tile { 0% { background-color: transparent; } 40% { background-color: rgba(255,255,255,0.06); } 100% { background-color: transparent; } }
+/* Start, search, task view, quick settings and clock buttons: same hover tile + press feedback */
+.xfce4-panel button { transition: background-color 167ms cubic-bezier(0,0,0,1); }
+/* Start (Wonda logo) and the other launcher buttons: squish to 80 % on press (83 ms), spring back with a small
+   overshoot on release (150 ms, Fluent "strong invoke" curve) while Start slides up */
+.xfce4-panel button image, #XfcePanelWindow button image { -gtk-icon-transform: none; transition: -gtk-icon-transform 150ms cubic-bezier(0.13,1.62,0,0.92); }
+.xfce4-panel button:active image, #XfcePanelWindow button:active image { -gtk-icon-transform: scale(0.80); transition: -gtk-icon-transform 83ms cubic-bezier(0,0,0,1); }
+/* menus and context menus fade in (Win11 83 ms linear opacity) */
+menu, .menu, .context-menu { animation: wonda-menu-fade 120ms linear 1; }
+@keyframes wonda-menu-fade { from { opacity: 0.0; } to { opacity: 1.0; } }
+/* buttons everywhere: hover/press feedback like WinUI (167 ms colour, pressed = slightly darker) */
+button { transition: background-color 167ms cubic-bezier(0,0,0,1), box-shadow 167ms cubic-bezier(0,0,0,1), opacity 83ms linear; }
+/* Win11 minimise / restore bounce (learn.microsoft.com "Motion in Windows": minimising bounces the app icon DOWN,
+   restoring bounces it UP). The patched docklike adds .wonda_min / .wonda_restore for 650 ms on xfw "state-changed"
+   (MINIMIZED bit). The launch animation stays first in the list so GTK keeps it (finished) instead of replaying it. */
+#docklike-plugin button.group.wonda_min image, #docklike-plugin button.group.wonda_min.active_group image {
+  animation: wonda-launch 600ms cubic-bezier(0,0,0,1) 1, wonda-min-bounce 440ms linear 1; }
+#docklike-plugin button.group.wonda_restore image, #docklike-plugin button.group.wonda_restore.active_group image {
+  animation: wonda-launch 600ms cubic-bezier(0,0,0,1) 1, wonda-restore-bounce 440ms linear 1; }
+@keyframes wonda-min-bounce { 0% { -gtk-icon-transform: translateY(0px) scale(1.000); } 8% { -gtk-icon-transform: translateY(1.2px) scale(0.986); } 16% { -gtk-icon-transform: translateY(2.6px) scale(0.969); } 24% { -gtk-icon-transform: translateY(3.8px) scale(0.954); } 32% { -gtk-icon-transform: translateY(4.7px) scale(0.944); } 40% { -gtk-icon-transform: translateY(5px) scale(0.940); } 48% { -gtk-icon-transform: translateY(4.4px) scale(0.947); } 56% { -gtk-icon-transform: translateY(3px) scale(0.964); } 64% { -gtk-icon-transform: translateY(1.2px) scale(0.986); } 72% { -gtk-icon-transform: translateY(-0.4px) scale(1.000); } 80% { -gtk-icon-transform: translateY(-1.1px) scale(1.000); } 88% { -gtk-icon-transform: translateY(-0.8px) scale(1.000); } 94% { -gtk-icon-transform: translateY(-0.3px) scale(1.000); } 100% { -gtk-icon-transform: translateY(0px) scale(1.000); } }
+@keyframes wonda-restore-bounce { 0% { -gtk-icon-transform: translateY(0px); } 8% { -gtk-icon-transform: translateY(-1.44px); } 16% { -gtk-icon-transform: translateY(-3.12px); } 24% { -gtk-icon-transform: translateY(-4.56px); } 32% { -gtk-icon-transform: translateY(-5.64px); } 40% { -gtk-icon-transform: translateY(-6px); } 48% { -gtk-icon-transform: translateY(-5.28px); } 56% { -gtk-icon-transform: translateY(-3.6px); } 64% { -gtk-icon-transform: translateY(-1.44px); } 72% { -gtk-icon-transform: translateY(0.4px); } 80% { -gtk-icon-transform: translateY(1.1px); } 88% { -gtk-icon-transform: translateY(0.8px); } 94% { -gtk-icon-transform: translateY(0.3px); } 100% { -gtk-icon-transform: translateY(0px); } }

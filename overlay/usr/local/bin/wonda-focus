@@ -1,0 +1,17 @@
+#!/bin/sh
+# wonda-focus on [minutes] | off | toggle   -  Wonda Focus: Do not disturb + no event sounds (+ optional timer, like a
+# Win11 focus session). The end of a timed session is announced with one soft chime.
+F="$HOME/.config/wonda/focus"; mkdir -p "$HOME/.config/wonda"
+dnd(){ xfconf-query -c xfce4-notifyd -p /do-not-disturb -n -t bool -s "$1"; }
+case "${1:-toggle}" in
+  toggle) [ -e "$F" ] && exec "$0" off || exec "$0" on ;;
+  on) echo "${2:-0}" > "$F"; dnd true
+      notify-send -a "Wonda Focus" -i wonda-focus "Focus is on" "${2:+For $2 minutes. }Notifications and sounds are paused." 2>/dev/null
+      if [ -n "${2:-}" ] && [ "$2" -gt 0 ]; then
+        systemd-run --user --unit=wonda-focus-end --on-active="${2}m" /usr/local/bin/wonda-focus end >/dev/null 2>&1 ||
+          (sleep "$(( $2 * 60 ))"; "$0" end) >/dev/null 2>&1 &
+      fi ;;
+  off|end) rm -f "$F"; dnd false; systemctl --user stop wonda-focus-end.timer 2>/dev/null
+      [ "$1" = end ] && { /usr/local/bin/wonda-sound complete; notify-send -a "Wonda Focus" -i wonda-focus "Focus session done" "Nice work. Time for a short break."; } ;;
+esac
+exit 0

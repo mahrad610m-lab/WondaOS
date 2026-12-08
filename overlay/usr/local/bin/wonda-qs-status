@@ -1,0 +1,17 @@
+#!/bin/sh
+# xfce4-genmon-plugin feed for the grouped taskbar status button (network + volume [+ battery]); click = quick settings.
+D=/usr/share/wonda/qs; [ "$(cat $HOME/.config/wonda/mode 2>/dev/null)" = dark ] && D=/usr/share/wonda/qs-dark
+dev=$(nmcli -t -f TYPE,STATE,CONNECTION device 2>/dev/null)
+ssid=$(printf '%s\n' "$dev" | awk -F: '$1=="wifi" && $2=="connected"{print $3; exit}')
+if printf '%s\n' "$dev" | grep -q '^ethernet:connected'; then net=wired; tip="Ethernet"
+elif [ -n "$ssid" ]; then net=wifi; tip="$ssid"
+else net=nonet; tip="Not connected"; fi
+v=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null)
+case "$v" in
+  *MUTED*|"") vol=mute; tip="$tip - sound off";;
+  *) n=$(echo "$v" | awk '{printf "%d", ($2^(1/3))*100+0.5}'); [ "$n" -lt 34 ] && vol=low || vol=high; [ "$n" -eq 0 ] && vol=mute; tip="$tip - volume $n%";;
+esac
+bat=""; for b in /sys/class/power_supply/BAT*; do [ -r "$b/capacity" ] || continue
+  c=$(cat $b/capacity); s=$(cat $b/status); tip="$tip - battery $c%"
+  if [ "$s" = Charging ]; then bat=-batchg; elif [ "$c" -lt 20 ]; then bat=-batlow; else bat=-bat; fi; break; done
+echo "<img>$D/qs-$net-$vol$bat.png</img><click>/usr/local/bin/wonda-qs</click><tool>$tip</tool>"

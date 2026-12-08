@@ -1,0 +1,141 @@
+#!/usr/bin/python3
+"""WondaOS Setup backdrop (original code): a soft blurred full-screen background behind the installer, like the
+Windows 11 Setup/OOBE look, and it turns the Calamares window into a centred borderless card with rounded
+corners (X shape mask + Motif hints through a GDK foreign window; no extra compositor needed).
+Exits when Calamares exits. Started by install-wonda as the live user."""
+import os, subprocess, sys, time
+import gi
+gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0"); gi.require_version("GdkX11", "3.0")
+from gi.repository import Gtk, Gdk, GdkX11, GLib, GdkPixbuf
+import cairo
+
+BG = "/usr/share/backgrounds/wonda/lock-blur.jpg"
+RADIUS = 8
+KIOSK = "--kiosk" in sys.argv     # boot-time Setup session: violet gradient + card header with logo/title
+HEADER = 40
+LOGO = "/usr/share/icons/hicolor/32x32/apps/wonda.png"
+
+
+def rounded_region(w, h, r, top=True):
+    reg = cairo.Region(cairo.RectangleInt(0, r if top else 0, w, h - (2 * r if top else r)))
+    for y in range(r):
+        dy = r - y - 0.5
+        dx = int(round(r - (r * r - dy * dy) ** 0.5))
+        if top: reg.union(cairo.RectangleInt(dx, y, w - 2 * dx, 1))
+        reg.union(cairo.RectangleInt(dx, h - 1 - y, w - 2 * dx, 1))
+    return reg
+
+
+def rrect(cr, x, y, w, h, r):
+    import math
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -math.pi / 2, 0); cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi); cr.arc(x + r, y + r, r, math.pi, 1.5 * math.pi)
+    cr.close_path()
+
+
+class Backdrop(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="WondaOS Setup")
+        self.set_decorated(False); self.set_skip_taskbar_hint(True); self.set_skip_pager_hint(True)
+        self.set_accept_focus(False)
+        mon = Gdk.Display.get_default().get_primary_monitor() or Gdk.Display.get_default().get_monitor(0)
+        g = mon.get_geometry(); self.g = g
+        self.set_default_size(g.width, g.height); self.move(g.x, g.y); self.fullscreen()
+        try:
+            self.pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(BG, g.width, g.height, False)
+        except GLib.Error:
+            self.pix = None
+        da = Gtk.DrawingArea(); da.connect("draw", self.draw); self.add(da)
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.connect("button-press-event", lambda *_: self.raise_cal())
+        self.cal = None; self.seen = time.monotonic(); self.size = None; self.pos = None; self.da = da
+        try:
+            self.logo = GdkPixbuf.Pixbuf.new_from_file_at_scale(LOGO, 20, 20, True)
+        except GLib.Error:
+            self.logo = None
+        GLib.timeout_add(700, self.poll)
+
+    def draw(self, w, cr):
+        a = w.get_allocation()
+        if KIOSK:                                              # original deep violet gradient with soft light blooms
+            g = cairo.LinearGradient(0, 0, a.width, a.height)
+            g.add_color_stop_rgb(0, 0.16, 0.06, 0.36); g.add_color_stop_rgb(0.55, 0.27, 0.11, 0.55); g.add_color_stop_rgb(1, 0.40, 0.18, 0.66)
+            cr.set_source(g); cr.paint()
+            for cx, cy, r, al in ((0.22, 0.25, 0.55, 0.20), (0.80, 0.78, 0.60, 0.22)):
+                rg = cairo.RadialGradient(a.width * cx, a.height * cy, 0, a.width * cx, a.height * cy, a.width * r)
+                rg.add_color_stop_rgba(0, 0.62, 0.42, 0.95, al); rg.add_color_stop_rgba(1, 0.62, 0.42, 0.95, 0)
+                cr.set_source(rg); cr.paint()
+            if self.cal and self.size and self.pos:            # card: header strip (logo + title) above the Calamares window
+                (x, y), (w, h) = self.pos, self.size
+                for k in range(10, 0, -2):                     # soft shadow
+                    cr.set_source_rgba(0, 0, 0, 0.035); rrect(cr, x - k, y - HEADER - k + 4, w + 2 * k, h + HEADER + 2 * k, RADIUS + k); cr.fill()
+                cr.set_source_rgb(1, 1, 1); rrect(cr, x, y - HEADER, w, h + HEADER, RADIUS); cr.fill()
+                if self.logo:
+                    Gdk.cairo_set_source_pixbuf(cr, self.logo, x + 14, y - HEADER + (HEADER - 20) / 2); cr.paint()
+                cr.select_font_face("Selawik"); cr.set_font_size(12.5); cr.set_source_rgb(0.11, 0.11, 0.11)
+                cr.move_to(x + 44, y - HEADER + HEADER / 2 + 4.5); cr.show_text("WondaOS Setup")
+            return self.loading(cr, a, w) if not self.cal else True
+        if self.pix:
+            Gdk.cairo_set_source_pixbuf(cr, self.pix, 0, 0); cr.paint()
+        else:
+            cr.set_source_rgb(0.85, 0.90, 0.96); cr.paint()
+        cr.set_source_rgba(1, 1, 1, 0.38); cr.paint()        # soft light veil (Win11 Setup is light and calm)
+        return self.loading(cr, a, w)
+
+    def loading(self, cr, a, w):
+        if not self.cal:                                       # Calamares takes a while to start on slow machines
+            cr.select_font_face("Selawik Light"); cr.set_font_size(26)
+            cr.set_source_rgba(1, 1, 1, 0.92) if KIOSK else cr.set_source_rgba(0.1, 0.1, 0.1, 0.85)
+            t = "Getting Setup ready\u2026"; e = cr.text_extents(t)
+            cr.move_to((a.width - e.width) / 2 - e.x_bearing, a.height / 2); cr.show_text(t)
+            import math
+            ph = (time.monotonic() * 1.6) % 1.0
+            for i in range(5):                                 # Win11-style running dots
+                p = (ph + i * 0.07) % 1.0
+                x = a.width / 2 - 120 + 240 * (p ** 0.6 if p < 0.5 else 0.66 + 0.34 * ((p - 0.5) * 2) ** 2.2)
+                cr.arc(x, a.height / 2 + 44, 3, 0, 2 * math.pi); cr.set_source_rgba(1, 1, 1, 0.9) if KIOSK else cr.set_source_rgba(0, 0.40, 0.75, 0.9); cr.fill()
+            GLib.timeout_add(40, lambda: (w.queue_draw(), False)[1])
+        return True
+
+    def find_cal(self):
+        out = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "calamares"], capture_output=True, text=True).stdout.split()
+        ids = [int(x) for x in out]
+        if self.cal in ids: return self.cal            # keep the main window; Calamares dialogs are separate windows
+        return ids[0] if ids else None
+
+    def raise_cal(self):
+        if self.cal: subprocess.run(["xdotool", "windowactivate", str(self.cal)], capture_output=True)
+
+    def poll(self):
+        if os.path.exists("/tmp/wonda-test-wonda"):      # TEST ISO "Test Wonda" button: close Setup, keep the live system
+            subprocess.run(["sudo", "-n", "pkill", "-x", "calamares"], capture_output=True)
+            subprocess.run(["sudo", "-n", "rm", "-f", "/tmp/wonda-test-wonda"], capture_output=True)
+        running = subprocess.run(["pgrep", "-x", "calamares"], capture_output=True).returncode == 0
+        if running: self.seen = time.monotonic()
+        elif time.monotonic() - self.seen > 8:            # installer closed (or never started)
+            Gtk.main_quit(); return False
+        xid = self.find_cal()
+        if xid:
+            try:
+                fw = GdkX11.X11Window.foreign_new_for_display(Gdk.Display.get_default(), xid)
+                if xid != self.cal:
+                    self.cal = xid
+                    fw.set_decorations(0)                       # borderless card
+                    fw.set_keep_above(True)
+                w, h = fw.get_width(), fw.get_height()
+                if (w, h) != self.size and w > 100:
+                    self.size = (w, h)
+                    fw.shape_combine_region(rounded_region(w, h, RADIUS, top=not KIOSK), 0, 0)
+                    x = self.g.x + (self.g.width - w) // 2
+                    y = self.g.y + (self.g.height - h + (HEADER if KIOSK else 0)) // 2
+                    fw.move(x, y); self.pos = (x, y); self.da.queue_draw()
+                    if KIOSK: subprocess.run(["xdotool", "set_window", "--name", "WondaOS Setup", str(xid)], capture_output=True)
+            except Exception as e:
+                print("card:", e, file=sys.stderr)
+        return True
+
+
+if __name__ == "__main__":
+    Backdrop().show_all()
+    Gtk.main()

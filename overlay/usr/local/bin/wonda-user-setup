@@ -1,0 +1,12 @@
+#!/bin/sh
+# Once per user: standard folders + File manager sidebar (Documents, Downloads, Pictures, Music, Videos).
+M="$HOME/.config/wonda/user-setup-done"; [ -e "$M" ] && exit 0
+xdg-user-dirs-update 2>/dev/null
+# without xdg-user-dirs the special folders (and their icons in Files) are unknown: write the standard map ourselves
+U="$HOME/.config/user-dirs.dirs"
+[ -s "$U" ] || { mkdir -p "$HOME/.config"; for p in DESKTOP:Desktop DOWNLOAD:Downloads TEMPLATES:Templates PUBLICSHARE:Public DOCUMENTS:Documents \
+  MUSIC:Music PICTURES:Pictures VIDEOS:Videos; do echo "XDG_${p%%:*}_DIR=\"\$HOME/${p#*:}\""; done > "$U"; }
+mkdir -p "$HOME/Documents" "$HOME/Downloads" "$HOME/Pictures" "$HOME/Music" "$HOME/Videos" "$HOME/.config/gtk-3.0"
+B="$HOME/.config/gtk-3.0/bookmarks"
+[ -s "$B" ] || { echo "file://$HOME/Pictures Gallery"; for d in Downloads Documents Pictures Music Videos; do echo "file://$HOME/$d $d"; done; } > "$B"
+mkdir -p "$(dirname "$M")"; touch "$M"

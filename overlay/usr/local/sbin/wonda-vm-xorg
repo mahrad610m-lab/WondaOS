@@ -1,0 +1,10 @@
+#!/bin/sh
+# In a virtual machine without 3D, Xorg's modesetting driver loads llvmpipe for glamor only to refuse it
+# (slow start, ~10 MB RAM). Turn acceleration off there; real hardware keeps glamor.
+F=/etc/X11/xorg.conf.d/20-wonda-vm.conf
+if systemd-detect-virt -q --vm && ! grep -qiE 'virgl|vmwgfx.*3d' /sys/class/drm/card*/device/driver 2>/dev/null; then
+  mkdir -p /etc/X11/xorg.conf.d
+  printf 'Section "Device"\n  Identifier "wonda-vm"\n  Driver "modesetting"\n  Option "AccelMethod" "none"\nEndSection\n' > $F
+else
+  rm -f $F
+fi

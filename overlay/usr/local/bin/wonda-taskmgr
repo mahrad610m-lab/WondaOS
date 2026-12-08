@@ -1,0 +1,232 @@
+#!/usr/bin/python3
+"""WondaOS Task Manager (Ctrl+Shift+Esc) - Windows 11-style processes + performance (GTK3, original code).
+Reads /proc directly (psutil optional), refreshes every 2 s, ends tasks with SIGTERM then SIGKILL."""
+import os, sys, pwd, signal, time
+from collections import deque
+sys.path.insert(0, "/usr/local/lib/wonda")
+try:
+    import wondastyle as WS
+except ImportError:
+    WS = None
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib, Gio, Pango
+
+CSS = b"""
+* { font-family: "Selawik", "Noto Sans"; }
+window.tm, .side, .content { background: #F3F3F3; }
+.side { padding: 10px 6px; }
+list.nav, list.nav row { background: transparent; }
+list.nav row { border-radius: 6px; padding: 8px 12px; margin: 1px 0; }
+list.nav row:hover { background: rgba(0,0,0,0.05); }
+list.nav row:selected { background: #FFFFFF; box-shadow: inset 3px 0 0 #0067C0; }
+list.nav row label { color: #1b1b1b; }
+.title { font-size: 15pt; font-weight: 600; color: #1b1b1b; }
+.sub { color: #616161; font-size: 9pt; }
+treeview.view { background: #FFFFFF; color: #1b1b1b; font-size: 9.5pt; }
+treeview.view:selected { background: #CCE4F7; color: #1b1b1b; }
+treeview.view header button { background: #FFFFFF; color: #616161; border: none; border-bottom: 1px solid #E5E5E5; font-size: 9pt; padding: 6px; }
+.card { background: #FFFFFF; border: 1px solid #E5E5E5; border-radius: 6px; padding: 12px; }
+button.accentbtn { background: #0067C0; color: #FFFFFF; border: 1px solid #005AA8; border-radius: 6px; padding: 5px 16px; background-image: none; box-shadow: none; }
+button.accentbtn:disabled { background: #E5E5E5; color: #8A8A8A; border-color: #E5E5E5; }
+button.perf { background: transparent; border: none; border-radius: 6px; padding: 8px; background-image: none; box-shadow: none; }
+button.perf:hover { background: rgba(0,0,0,0.05); }
+.big { font-size: 20pt; font-weight: 300; color: #1b1b1b; }
+.ptitle { font-size: 10pt; color: #1b1b1b; }
+"""
+HZ = os.sysconf("SC_CLK_TCK"); PAGE = os.sysconf("SC_PAGE_SIZE"); NCPU = os.cpu_count() or 1
+
+
+def meminfo():
+    d = {}
+    for l in open("/proc/meminfo"):
+        k, v = l.split(":", 1); d[k] = int(v.split()[0]) * 1024
+    return d
+
+
+def cpu_total():
+    p = list(map(int, open("/proc/stat").readline().split()[1:]))
+    idle = p[3] + (p[4] if len(p) > 4 else 0); return sum(p), idle
+
+
+def human(b):
+    for u in ("B", "KB", "MB", "GB"):
+        if b < 1024 or u == "GB": return f"{b:.0f} {u}" if u in ("B", "KB") else f"{b:.1f} {u}"
+        b /= 1024
+
+
+def app_names():
+    """map executable basename -> (display name, icon) from desktop files"""
+    m = {}
+    for a in Gio.AppInfo.get_all():
+        ex = os.path.basename((a.get_executable() or "").split()[0]) if a.get_executable() else ""
+        if ex and ex not in m: m[ex] = (a.get_display_name(), a.get_icon())
+    m.update({"chromium": m.get("chromium", ("Chromium", None)), "chrome": m.get("chrome", ("Google Chrome", None)), "Xorg": ("Display server", None)})
+    return m
+
+
+class Graph(Gtk.DrawingArea):
+    def __init__(self, color, h=90):
+        super().__init__(); self.data = deque([0.0] * 60, maxlen=60); self.color = color; self.set_size_request(-1, h)
+        self.connect("draw", self.draw)
+
+    def push(self, v):
+        self.data.append(max(0.0, min(1.0, v))); self.queue_draw()
+
+    def draw(self, w, cr):
+        W, H = w.get_allocated_width(), w.get_allocated_height()
+        c = Gdk.RGBA(); c.parse(self.color)
+        cr.set_source_rgba(c.red, c.green, c.blue, 0.06); cr.rectangle(0, 0, W, H); cr.fill()
+        cr.set_source_rgba(0.5, 0.5, 0.5, 0.18); cr.set_line_width(1)
+        for i in range(1, 4):
+            cr.move_to(0, H * i / 4 + .5); cr.line_to(W, H * i / 4 + .5)
+        cr.stroke()
+        n = len(self.data); step = W / (n - 1)
+        cr.move_to(0, H)
+        for i, v in enumerate(self.data): cr.line_to(i * step, H - v * (H - 2))
+        cr.line_to(W, H); cr.close_path(); cr.set_source_rgba(c.red, c.green, c.blue, 0.22); cr.fill_preserve()
+        cr.new_path()
+        for i, v in enumerate(self.data):
+            (cr.move_to if i == 0 else cr.line_to)(i * step, H - v * (H - 2))
+        cr.set_source_rgba(c.red, c.green, c.blue, 1); cr.set_line_width(1.5); cr.stroke()
+        cr.set_source_rgba(c.red, c.green, c.blue, 0.6); cr.rectangle(.5, .5, W - 1, H - 1); cr.stroke()
+
+
+class TaskManager(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Task Manager"); self.get_style_context().add_class("tm")
+        self.set_default_size(900, 600); self.set_icon_name("utilities-system-monitor"); self.set_position(Gtk.WindowPosition.CENTER)
+        self.apps = app_names(); self.prev = {}; self.prev_cpu = cpu_total(); self.prev_t = time.time(); self.uid = os.getuid()
+        self.prev_net = self.net_bytes()
+        root = Gtk.Box(); self.add(root)
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); side.get_style_context().add_class("side"); side.set_size_request(190, -1)
+        nav = Gtk.ListBox(); nav.get_style_context().add_class("nav")
+        for pid, name, icon in (("proc", "Processes", "view-list-symbolic"), ("perf", "Performance", "utilities-system-monitor-symbolic")):
+            r = Gtk.ListBoxRow(); r.pid = pid; h = Gtk.Box(spacing=12)
+            h.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU), False, False, 0); h.pack_start(Gtk.Label(label=name, xalign=0), True, True, 0)
+            r.add(h); nav.add(r)
+        side.pack_start(nav, False, False, 0); root.pack_start(side, False, False, 0)
+        self.stack = Gtk.Stack(); root.pack_start(self.stack, True, True, 0)
+        nav.connect("row-selected", lambda lb, r: r and self.stack.set_visible_child_name(r.pid))
+        self.stack.add_named(self.build_proc(), "proc"); self.stack.add_named(self.build_perf(), "perf")
+        self.connect("destroy", Gtk.main_quit)
+        self.connect("key-press-event", self.on_key)
+        self.show_all(); nav.select_row(nav.get_row_at_index(0))
+        self.refresh(); GLib.timeout_add_seconds(2, self.refresh)
+
+    def build_proc(self):
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=18); v.get_style_context().add_class("content")
+        top = Gtk.Box(spacing=10)
+        top.pack_start(Gtk.Label(label="Processes", xalign=0, name="t"), False, False, 0); top.get_children()[0].get_style_context().add_class("title")
+        self.mine = Gtk.CheckButton(label="Only my processes", active=True); top.pack_start(self.mine, False, False, 12)
+        self.endbtn = Gtk.Button(label="End task"); self.endbtn.get_style_context().add_class("accentbtn"); self.endbtn.set_sensitive(False)
+        self.endbtn.connect("clicked", self.end_task); top.pack_end(self.endbtn, False, False, 0)
+        v.pack_start(top, False, False, 0)
+        # name, cpu%, mem bytes, pid, icon, cpu text, mem text
+        self.store = Gtk.ListStore(str, float, float, int, Gio.Icon, str, str)
+        self.sorted = Gtk.TreeModelSort(model=self.store); self.sorted.set_sort_column_id(2, Gtk.SortType.DESCENDING)
+        tv = Gtk.TreeView(model=self.sorted); tv.get_style_context().add_class("view"); self.tv = tv
+        col = Gtk.TreeViewColumn("Name"); ri = Gtk.CellRendererPixbuf(); rt = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END)
+        col.pack_start(ri, False); col.pack_start(rt, True); col.add_attribute(ri, "gicon", 4); col.add_attribute(rt, "text", 0)
+        col.set_expand(True); col.set_sort_column_id(0); tv.append_column(col)
+        for title, txt, sortc in (("CPU", 5, 1), ("Memory", 6, 2), ("PID", 3, 3)):
+            r = Gtk.CellRendererText(xalign=1.0); c = Gtk.TreeViewColumn(title, r, text=txt); c.set_sort_column_id(sortc)
+            c.set_min_width(90); c.set_alignment(1.0); tv.append_column(c)
+        tv.get_selection().connect("changed", lambda s: self.endbtn.set_sensitive(s.get_selected()[1] is not None))
+        sw = Gtk.ScrolledWindow(); sw.add(tv); sw.get_style_context().add_class("card"); v.pack_start(sw, True, True, 0)
+        self.summary = Gtk.Label(xalign=0); self.summary.get_style_context().add_class("sub"); v.pack_start(self.summary, False, False, 0)
+        return v
+
+    def build_perf(self):
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=18)
+        t = Gtk.Label(label="Performance", xalign=0); t.get_style_context().add_class("title"); v.pack_start(t, False, False, 0)
+        acc = WS.accent() if WS else "#0067C0"
+        self.graphs = {}
+        cpu_name = next((l.split(":", 1)[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), "Processor")
+        for key, title, sub, color in (("cpu", "CPU", f"{cpu_name} - {NCPU} cores", acc), ("mem", "Memory", human(meminfo()["MemTotal"]), "#8E44AD"),
+                                       ("net", "Network", "Receive + send", "#2E7D32")):
+            c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6); c.get_style_context().add_class("card")
+            h = Gtk.Box(spacing=10); tl = Gtk.Label(label=title, xalign=0); tl.get_style_context().add_class("ptitle"); h.pack_start(tl, False, False, 0)
+            sl = Gtk.Label(label=sub, xalign=0, ellipsize=Pango.EllipsizeMode.END); sl.get_style_context().add_class("sub"); h.pack_start(sl, True, True, 0)
+            val = Gtk.Label(xalign=1); val.get_style_context().add_class("big"); h.pack_end(val, False, False, 0)
+            c.pack_start(h, False, False, 0); g = Graph(color); c.pack_start(g, False, False, 0); v.pack_start(c, False, False, 0)
+            self.graphs[key] = (g, val)
+        return v
+
+    def net_bytes(self):
+        tot = 0
+        try:
+            for l in open("/proc/net/dev").readlines()[2:]:
+                n, d = l.split(":", 1)
+                if n.strip() == "lo": continue
+                f = d.split(); tot += int(f[0]) + int(f[8])
+        except OSError:
+            pass
+        return tot
+
+    def refresh(self):
+        now = time.time(); dt = max(0.5, now - self.prev_t); self.prev_t = now
+        tot, idle = cpu_total(); ptot, pidle = self.prev_cpu; self.prev_cpu = (tot, idle)
+        busy = 1 - (idle - pidle) / max(1, tot - ptot)
+        mi = meminfo(); used = mi["MemTotal"] - mi["MemAvailable"]
+        nb = self.net_bytes(); rate = (nb - self.prev_net) / dt; self.prev_net = nb
+        g, l = self.graphs["cpu"]; g.push(busy); l.set_text(f"{busy * 100:.0f}%")
+        g, l = self.graphs["mem"]; g.push(used / mi["MemTotal"]); l.set_text(f"{human(used)}")
+        g, l = self.graphs["net"]; g.push(min(1, rate / (1024 * 1024))); l.set_text(f"{human(rate)}/s")
+        sel = self.selected_pid()
+        rows = []; cur = {}
+        for d in os.listdir("/proc"):
+            if not d.isdigit(): continue
+            pid = int(d)
+            try:
+                st = open(f"/proc/{d}/stat").read(); comm = st[st.index("(") + 1:st.rindex(")")]
+                f = st[st.rindex(")") + 2:].split(); ticks = int(f[11]) + int(f[12]); rss = int(f[21]) * PAGE
+                if rss == 0: continue
+                uid = os.stat(f"/proc/{d}").st_uid
+            except (OSError, ValueError, IndexError):
+                continue
+            if self.mine.get_active() and uid != self.uid: continue
+            cur[pid] = ticks; cpu = (ticks - self.prev.get(pid, ticks)) / HZ / dt * 100 / NCPU
+            name, icon = self.apps.get(comm, (comm, None))
+            if comm.startswith("python3"):
+                try:
+                    a = open(f"/proc/{d}/cmdline").read().split("\0")
+                    if len(a) > 1: name = os.path.basename(a[1]) or name
+                except OSError:
+                    pass
+            rows.append((name, cpu, float(rss), pid, icon or Gio.ThemedIcon.new("application-x-executable-symbolic"), f"{cpu:.1f}%", human(rss)))
+        self.prev = cur
+        self.store.clear()
+        for r in rows: self.store.append(list(r))
+        if sel:
+            for row in self.sorted:
+                if row[3] == sel: self.tv.get_selection().select_iter(row.iter); break
+        self.summary.set_text(f"{len(rows)} processes  \u2022  CPU {busy * 100:.0f}%  \u2022  Memory {human(used)} of {human(mi['MemTotal'])} in use")
+        return True
+
+    def selected_pid(self):
+        m, it = self.tv.get_selection().get_selected()
+        return m[it][3] if it else None
+
+    def end_task(self, *_):
+        pid = self.selected_pid()
+        if not pid: return
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            return
+        def kill():
+            try: os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError): pass
+            return False
+        GLib.timeout_add_seconds(3, kill)
+
+    def on_key(self, w, e):
+        if e.keyval == Gdk.KEY_Delete: self.end_task(); return True
+        return False
+
+
+if __name__ == "__main__":
+    p = Gtk.CssProvider(); p.load_from_data(WS.css(CSS) if WS else CSS)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    TaskManager(); Gtk.main()

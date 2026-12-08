@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Copilot
+GenericName=AI assistant
+Comment=AI assistant (web app, opens in its own window; Microsoft account sign-in on Microsoft's site)
+Exec=/usr/local/bin/wonda-webapp https://copilot.microsoft.com/ copilot
+Icon=wonda-web-assistant
+StartupWMClass=WondaWeb-copilot
+Categories=Office;X-Wonda-Microsoft;
+Keywords=microsoft;365;office;web;

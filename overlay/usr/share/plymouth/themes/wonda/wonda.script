@@ -1,0 +1,143 @@
+# WondaOS Plymouth theme (Everest).
+# Normal boot: black, centred flat logo, ring of 5 chasing dots below it, no text.
+# Installed system's FIRST boot: wonda-firstboot.service sends `plymouth display-message --text=wonda-install:NN`
+#   -> logo hidden, the 5-dot ring centred, "Installing WondaOS" / "Getting things ready NN%" below it and
+#   "Don't turn off your computer" at the bottom. Text is pre-rendered PNG (Selawik, OFL): no label plugin needed.
+# Dot motion (original): each dot laps the ring with a slow-fast-slow speed curve so the dots bunch up at the top
+# and stretch apart on the way round; the dots start 0.12 s apart.
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+
+sw = Window.GetWidth();
+sh = Window.GetHeight();
+ox = Window.GetX();
+oy = Window.GetY();
+pi = 3.14159265;
+
+logo.image = Image("logo.png");
+logo.sprite = Sprite(logo.image);
+logo.sprite.SetX(ox + sw / 2 - logo.image.GetWidth() / 2);
+logo.sprite.SetY(oy + sh * 0.42 - logo.image.GetHeight() / 2);
+logo.sprite.SetZ(10);
+
+dot.image = Image("fb-dot.png");
+dw = dot.image.GetWidth();
+cx = ox + sw / 2;
+cy = oy + sh * 0.42 + logo.image.GetHeight() / 2 + 80;
+radius = 18;
+ndots = 5;
+period = 110;          # frames per lap (refresh runs at 50 fps -> 2.2 s)
+lag = 6;               # frames between dots (0.12 s)
+install = 0;
+pct = 0;
+
+i = 0;
+while (i < ndots) {
+  dots[i] = Sprite(dot.image);
+  dots[i].SetZ(20);
+  dots[i].SetOpacity(0);
+  i++;
+}
+
+# install-mode sprites (hidden until the first wonda-install message)
+title.image = Image("fb-title.png");
+title.sprite = Sprite(title.image); title.sprite.SetOpacity(0); title.sprite.SetZ(30);
+sub.image = Image("fb-sub.png");
+sub.sprite = Sprite(sub.image); sub.sprite.SetOpacity(0); sub.sprite.SetZ(30);
+foot.image = Image("fb-foot.png");
+foot.sprite = Sprite(foot.image); foot.sprite.SetOpacity(0); foot.sprite.SetZ(30);
+pctimg = Image("fb-pct.png");
+k = 0;
+while (k < 10) { digit[k] = Image("fb-d" + k + ".png"); k++; }
+k = 0;
+while (k < 4) { num[k] = Sprite(); num[k].SetZ(30); num[k].SetOpacity(0); k++; }
+
+fun layout_install () {
+  cx = ox + sw / 2;
+  cy = oy + sh * 0.44;
+  logo.sprite.SetOpacity(0);
+  title.sprite.SetX(ox + sw / 2 - title.image.GetWidth() / 2);
+  title.sprite.SetY(cy + 52);
+  title.sprite.SetOpacity(1);
+  foot.sprite.SetX(ox + sw / 2 - foot.image.GetWidth() / 2);
+  foot.sprite.SetY(oy + sh - 56 - foot.image.GetHeight());
+  foot.sprite.SetOpacity(1);
+}
+
+fun show_pct () {
+  # "Getting things ready  NN%" centred under the title (digits from pre-rendered images)
+  local.n = 1;
+  dg[0] = pct;
+  if (pct >= 10) { n = 2; dg[0] = Math.Int(pct / 10); dg[1] = pct - dg[0] * 10; }
+  if (pct >= 100) { n = 3; dg[0] = 1; dg[1] = 0; dg[2] = 0; }
+  local.w = 0; local.j = 0;
+  while (j < n) { w += digit[dg[j]].GetWidth(); j++; }
+  local.gap = 10;
+  local.total = sub.image.GetWidth() + gap + w + pctimg.GetWidth();
+  local.x = ox + sw / 2 - total / 2;
+  local.y = cy + 52 + title.image.GetHeight() + 8;
+  sub.sprite.SetX(x); sub.sprite.SetY(y); sub.sprite.SetOpacity(1);
+  x += sub.image.GetWidth() + gap;
+  j = 0;
+  while (j < 3) {
+    if (j < n) { num[j].SetImage(digit[dg[j]]); num[j].SetX(x); num[j].SetY(y); num[j].SetOpacity(1); x += digit[dg[j]].GetWidth(); }
+    else num[j].SetOpacity(0);
+    j++;
+  }
+  num[3].SetImage(pctimg); num[3].SetX(x); num[3].SetY(y); num[3].SetOpacity(1);
+}
+
+t = 0;
+fun refresh_callback () {
+  t++;
+  j = 0;
+  while (j < ndots) {
+    local.f = t - j * lag;
+    if (f < 0) f = 0;
+    local.cycle = Math.Int(f / period);
+    local.u = (f - cycle * period) / period;
+    # slow at the top, fast round the bottom: e = u - 0.85*sin(2*pi*u)/(2*pi)
+    local.e = u - 0.85 * Math.Sin(2 * pi * u) / (2 * pi);
+    local.a = 2 * pi * e - pi / 2;
+    dots[j].SetX(cx + radius * Math.Cos(a) - dw / 2);
+    dots[j].SetY(cy + radius * Math.Sin(a) - dw / 2);
+    if (t > j * lag) dots[j].SetOpacity(1); else dots[j].SetOpacity(0);
+    j++;
+  }
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+# messages: only "wonda-install:NN" is shown (as the install screen); everything else stays text-free
+fun message_callback (text) {
+  if (text.SubString(0, 14) == "wonda-install:") {
+    local.n = 0; local.i = 14; local.c = text.CharAt(i);
+    while (c != "" && i < 20) {
+      local.m = 0;
+      while (m < 10) { if (c == "" + m) n = n * 10 + m; m++; }
+      i++; c = text.CharAt(i);
+    }
+    if (n > 100) n = 100;
+    pct = n;
+    if (!install) { install = 1; layout_install(); }
+    show_pct();
+  }
+}
+Plymouth.SetMessageFunction(message_callback);
+fun display_normal_callback () {
+  k = 0;
+  while (k < 32) { if (pw[k]) pw[k].SetOpacity(0); k++; }
+}
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
+
+# disk-unlock prompt: one dot per typed character under the spinner (no text)
+fun display_password_callback (prompt, bullets) {
+  k = 0;
+  while (k < 32) {
+    if (!pw[k]) { pw[k] = Sprite(dot.image); pw[k].SetZ(30); }
+    pw[k].SetX(ox + sw / 2 - (bullets * 20) / 2 + k * 20);
+    pw[k].SetY(cy + 70);
+    if (k < bullets) pw[k].SetOpacity(1); else pw[k].SetOpacity(0);
+    k++;
+  }
+}
+Plymouth.SetDisplayPasswordFunction(display_password_callback);

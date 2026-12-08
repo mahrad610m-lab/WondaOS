@@ -1,0 +1,157 @@
+#!/usr/bin/python3
+"""Wonda Widgets (Super+W) - a calm widgets board that slides in from the left (original code). Clock, calendar,
+weather for the system time zone's city (Open-Meteo, no key, no account; shows 'offline' when there is no network),
+device status and a Focus timer. No news feed, no ads, no tracking. Runs only while open (0 idle RAM)."""
+import json, os, sys, threading, time, urllib.request
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib
+sys.path.insert(0, "/usr/local/lib/wonda")
+try:
+    import wondastyle as WS
+except Exception:
+    WS = None
+try:
+    import wondasun
+except Exception:
+    wondasun = None
+
+W, TRAVEL = 400, 60
+CSS = b"""
+* { font-family: "Selawik", "Noto Sans"; }
+window.wbd { background: rgba(243,243,243,0.94); border-radius: 8px; border: 1px solid rgba(0,0,0,0.08); }
+.wcard { background: rgba(255,255,255,0.85); border-radius: 8px; border: 1px solid rgba(0,0,0,0.06); padding: 14px 16px; }
+.big { font-family: "Selawik Light"; font-size: 34pt; color: #1b1b1b; }
+.mid { font-family: "Selawik Semibold"; font-size: 12pt; color: #1b1b1b; }
+.sub { font-size: 9pt; color: #616161; }
+.hdr { font-family: "Selawik Semibold"; font-size: 10pt; color: #1b1b1b; }
+calendar { background: transparent; border: none; color: #1b1b1b; }
+calendar:selected { background: #0067C0; color: #FFFFFF; border-radius: 12px; }
+button.accent { background: #0067C0; color: #FFFFFF; border: none; border-radius: 4px; padding: 4px 16px; background-image: none; box-shadow: none; }
+button.accent label { color: #FFFFFF; }
+levelbar trough { min-height: 4px; border-radius: 2px; background: rgba(0,0,0,0.10); }
+levelbar block.filled { background: #0067C0; border-radius: 2px; }
+"""
+WMO = {0: ("Clear", "weather-clear-symbolic"), 1: ("Mostly clear", "weather-few-clouds-symbolic"), 2: ("Partly cloudy", "weather-few-clouds-symbolic"),
+       3: ("Cloudy", "weather-overcast-symbolic"), 45: ("Fog", "weather-fog-symbolic"), 48: ("Fog", "weather-fog-symbolic"),
+       51: ("Drizzle", "weather-showers-scattered-symbolic"), 61: ("Rain", "weather-showers-symbolic"), 63: ("Rain", "weather-showers-symbolic"),
+       65: ("Heavy rain", "weather-showers-symbolic"), 71: ("Snow", "weather-snow-symbolic"), 73: ("Snow", "weather-snow-symbolic"),
+       80: ("Showers", "weather-showers-symbolic"), 95: ("Thunderstorm", "weather-storm-symbolic")}
+
+
+def city():
+    if wondasun:
+        try:
+            _z, c, la, lo = wondasun.location()
+            return c, la, lo
+        except Exception:
+            pass
+    return "Tehran", 35.69, 51.39
+
+
+class Board(Gtk.Window):
+    def __init__(self):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL); self.set_wmclass("wonda-widgets", "Wonda-widgets")
+        self.set_decorated(False); self.set_skip_taskbar_hint(True); self.set_keep_above(True); self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
+        self.get_style_context().add_class("wbd")
+        scr = self.get_screen(); vis = scr.get_rgba_visual()
+        if vis: self.set_visual(vis)
+        geo = Gdk.Display.get_default().get_primary_monitor() or Gdk.Display.get_default().get_monitor(0)
+        g = geo.get_workarea(); self.H = g.height - 24
+        self.set_default_size(W, self.H); self.move(g.x + 12, g.y + 12)
+        p = Gtk.CssProvider(); p.load_from_data(WS.css(CSS) if WS else CSS)
+        Gtk.StyleContext.add_provider_for_screen(scr, p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=16); self.add(v); self.v = v
+        top = Gtk.Box(); h = Gtk.Label(label="Widgets", xalign=0); h.get_style_context().add_class("mid"); top.pack_start(h, True, True, 0)
+        v.pack_start(top, False, False, 0)
+        # clock
+        c = self.card(v); self.clock = Gtk.Label(xalign=0); self.clock.get_style_context().add_class("big"); c.pack_start(self.clock, False, False, 0)
+        self.date = Gtk.Label(xalign=0); self.date.get_style_context().add_class("sub"); c.pack_start(self.date, False, False, 0)
+        # weather
+        c = self.card(v); name, self.lat, self.lon = city()
+        hh = Gtk.Label(label=f"Weather \u2022 {name}", xalign=0); hh.get_style_context().add_class("hdr"); c.pack_start(hh, False, False, 0)
+        row = Gtk.Box(spacing=12); self.wicon = Gtk.Image.new_from_icon_name("weather-few-clouds-symbolic", Gtk.IconSize.DIALOG)
+        self.wicon.set_pixel_size(48); row.pack_start(self.wicon, False, False, 0)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); self.temp = Gtk.Label(label="--\u00b0", xalign=0); self.temp.get_style_context().add_class("big")
+        self.wdesc = Gtk.Label(label="Checking\u2026", xalign=0); self.wdesc.get_style_context().add_class("sub")
+        col.pack_start(self.temp, False, False, 0); col.pack_start(self.wdesc, False, False, 0); row.pack_start(col, True, True, 0); c.pack_start(row, False, False, 4)
+        if wondasun:
+            try:
+                sr, ss = wondasun.sun_times()
+                s = Gtk.Label(label=f"Sunrise {sr:%H:%M} \u2022 Sunset {ss:%H:%M}", xalign=0); s.get_style_context().add_class("sub"); c.pack_start(s, False, False, 0)
+            except Exception:
+                pass
+        # calendar
+        c = self.card(v); cal = Gtk.Calendar(); c.pack_start(cal, False, False, 0)
+        # device
+        c = self.card(v); hh = Gtk.Label(label="This PC", xalign=0); hh.get_style_context().add_class("hdr"); c.pack_start(hh, False, False, 0)
+        self.mem = Gtk.LevelBar(); self.memlbl = Gtk.Label(xalign=0); self.memlbl.get_style_context().add_class("sub")
+        c.pack_start(self.memlbl, False, False, 0); c.pack_start(self.mem, False, False, 2)
+        st = os.statvfs("/"); used = 1 - st.f_bavail / st.f_blocks
+        d = Gtk.Label(label=f"Disk {used * 100:.0f}% used", xalign=0); d.get_style_context().add_class("sub"); c.pack_start(d, False, False, 0)
+        lb = Gtk.LevelBar(); lb.set_value(used); c.pack_start(lb, False, False, 2)
+        # focus
+        c = self.card(v); r = Gtk.Box(spacing=10)
+        f = Gtk.Label(label="Focus session", xalign=0); f.get_style_context().add_class("hdr"); r.pack_start(f, True, True, 0)
+        b = Gtk.Button(label="Start 25 min"); b.get_style_context().add_class("accent")
+        b.connect("clicked", lambda *_: (os.system("/usr/local/bin/wonda-focus on 25 &"), self.close_board()))
+        r.pack_end(b, False, False, 0); c.pack_start(r, False, False, 0)
+        self.connect("key-press-event", lambda w, e: e.keyval == Gdk.KEY_Escape and self.close_board())
+        self.connect("focus-out-event", lambda *_: GLib.timeout_add(150, self.close_board) and False)
+        self.tick(); GLib.timeout_add_seconds(1, self.tick)
+        threading.Thread(target=self.weather, daemon=True).start()
+        self.show_all(); self.present(); self.slide_in()
+
+    def card(self, parent):
+        b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4); b.get_style_context().add_class("wcard"); parent.pack_start(b, False, False, 0)
+        return b
+
+    def tick(self):
+        now = GLib.DateTime.new_now_local(); self.clock.set_text(now.format("%H:%M")); self.date.set_text(now.format("%A, %-d %B %Y"))
+        try:
+            m = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo")}
+            u = 1 - m["MemAvailable"] / m["MemTotal"]; self.mem.set_value(u)
+            self.memlbl.set_text(f"Memory {(m['MemTotal'] - m['MemAvailable']) / 1024:.0f} MB of {m['MemTotal'] / 1024:.0f} MB in use")
+        except Exception:
+            pass
+        return True
+
+    def weather(self):
+        url = (f"https://api.open-meteo.com/v1/forecast?latitude={self.lat}&longitude={self.lon}"
+               "&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1")
+        try:
+            d = json.load(urllib.request.urlopen(url, timeout=6))
+            t = d["current"]["temperature_2m"]; code = d["current"]["weather_code"]
+            hi, lo = d["daily"]["temperature_2m_max"][0], d["daily"]["temperature_2m_min"][0]
+            desc, icon = WMO.get(code, WMO.get(code - code % 10, ("", "weather-few-clouds-symbolic")))
+            GLib.idle_add(self.set_weather, f"{t:.0f}\u00b0", f"{desc}  \u2022  H {hi:.0f}\u00b0  L {lo:.0f}\u00b0", icon)
+        except Exception:
+            GLib.idle_add(self.set_weather, "--\u00b0", "Offline: weather shows up when you're connected", "network-offline-symbolic")
+
+    def set_weather(self, t, d, icon):
+        self.temp.set_text(t); self.wdesc.set_text(d); self.wicon.set_from_icon_name(icon, Gtk.IconSize.DIALOG); return False
+
+    def slide_in(self):     # Fluent: slide 60 px from the left + fade, 333 ms decelerate
+        if os.path.exists(os.path.expanduser("~/.config/wonda/motion")) and open(os.path.expanduser("~/.config/wonda/motion")).read().strip() == "off":
+            return
+        t0 = time.monotonic(); self.v.set_opacity(0)
+        def step():
+            p = min(1.0, (time.monotonic() - t0) / 0.333); e = 1 - (1 - p) ** 4
+            self.v.set_opacity(min(1.0, p / 0.3)); self.v.set_margin_top(16 + int((1 - e) * 24))
+            return p < 1.0
+        GLib.timeout_add(16, step)
+
+    def close_board(self):
+        Gtk.main_quit(); return False
+
+
+if __name__ == "__main__":
+    pid = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wonda-widgets.pid")
+    try:   # second Super+W closes the board
+        old = int(open(pid).read())
+        if os.path.exists(f"/proc/{old}") and "wonda-widgets" in open(f"/proc/{old}/cmdline").read():
+            os.kill(old, 15); sys.exit(0)
+    except (OSError, ValueError):
+        pass
+    open(pid, "w").write(str(os.getpid()))
+    Board(); Gtk.main()

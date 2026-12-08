@@ -1,0 +1,15 @@
+[Unit]
+Description=WondaOS first-network helper (Google Chrome + apps picked in setup)
+After=network.target NetworkManager.service
+ConditionPathExists=!/var/lib/wonda/firstnet-off
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sleep 20
+ExecStart=/usr/local/sbin/wonda-firstnet
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1h
+
+[Install]
+WantedBy=multi-user.target

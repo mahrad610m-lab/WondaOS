@@ -1,0 +1,11 @@
+PRETTY_NAME="WondaOS Everest"
+NAME="WondaOS"
+VERSION_ID="everest"
+VERSION="Everest"
+VERSION_CODENAME=everest
+ID=wondaos
+ID_LIKE=debian
+LOGO=wonda
+HOME_URL="https://www.debian.org/"
+SUPPORT_URL="https://www.debian.org/support"
+BUG_REPORT_URL="https://bugs.debian.org/"

@@ -1,0 +1,114 @@
+#!/usr/bin/python3
+"""Wonda Store - a simple, calm app store (original code). Curated picks + search over the same backend as `winget`
+(apt, official vendor repos for Chrome / VS Code / Steam / Discord, flatpak if present). No ads, no tracking."""
+import os, shutil, subprocess, threading
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib, Pango
+
+APPS = [("chrome", "Google Chrome", "Fast web browser from Google", "google-chrome", "google-chrome-stable"),
+        ("vlc", "VLC media player", "Plays almost any video and music", "vlc", "vlc"),
+        ("libreoffice", "LibreOffice", "Documents, spreadsheets, slides", "libreoffice-main", "libreoffice-writer"),
+        ("gimp", "GIMP", "Photo editing", "gimp", "gimp"),
+        ("steam", "Steam", "Games store and launcher", "steam", "steam-installer"),
+        ("discord", "Discord", "Voice, video and text chat", "discord", "discord"),
+        ("vscode", "Visual Studio Code", "Code editor (official build)", "com.visualstudio.code", "code"),
+        ("edge", "Microsoft Edge", "Web browser (official build)", "microsoft-edge", "microsoft-edge-stable"),
+        ("pwsh", "PowerShell", "Microsoft's shell and scripting language", "utilities-terminal", "powershell"),
+        ("inkscape", "Inkscape", "Vector drawing", "org.inkscape.Inkscape", "inkscape"),
+        ("audacity", "Audacity", "Record and edit audio", "audacity", "audacity"),
+        ("obs", "OBS Studio", "Screen recording and streaming", "com.obsproject.Studio", "obs-studio"),
+        ("thunderbird", "Thunderbird", "Email and calendar", "thunderbird", "thunderbird"),
+        ("keepassxc", "KeePassXC", "Password manager, offline", "keepassxc", "keepassxc")]
+
+CSS = b"""
+* { font-family: "Selawik", "Noto Sans"; }
+window.store { background: #F3F3F3; }
+.hero { background-image: linear-gradient(120deg, #0B57B8, #3AA0FF); border-radius: 8px; padding: 26px 28px; }
+.hero label { color: #FFFFFF; }
+.herot { font-family: "Selawik Semibold"; font-size: 22pt; }
+.card { background: #FFFFFF; border: 1px solid #E5E5E5; border-radius: 8px; padding: 14px; transition: box-shadow 167ms cubic-bezier(0,0,0,1); }
+.card:hover { box-shadow: 0 4px 14px rgba(0,0,0,0.10); }
+.name { font-size: 11pt; font-weight: 600; color: #1B1B1B; }
+.sub { font-size: 9pt; color: #616161; }
+button.get { background: #0067C0; color: #FFF; border: none; border-radius: 4px; padding: 4px 18px; background-image: none; box-shadow: none; }
+button.get:hover { background: #1975C5; }
+button.get label { color: #FFFFFF; }
+button.owned { background: #FBFBFB; border: 1px solid #E0E0E0; border-radius: 4px; padding: 4px 14px; background-image: none; box-shadow: none; color: #1B1B1B; }
+entry.search { background: #FFFFFF; border: 1px solid #E0E0E0; border-bottom: 2px solid #8A8A8A; border-radius: 6px; padding: 6px 12px; box-shadow: none; }
+"""
+
+
+def installed(pkg):
+    return subprocess.run(["dpkg-query", "-W", "-f=${Status}", pkg], capture_output=True, text=True).stdout.startswith("install ok")
+
+
+def run_winget(args, done):
+    def t():
+        cmd = ["sudo", "-n", "/usr/local/bin/winget"] + args
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0 and "password" in (r.stderr or "").lower() and shutil.which("pkexec"):
+            r = subprocess.run(["pkexec", "/usr/local/bin/winget"] + args, capture_output=True, text=True)
+        GLib.idle_add(done, r.returncode, r.stdout + r.stderr)
+    threading.Thread(target=t, daemon=True).start()
+
+
+class Store(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Wonda Store"); self.set_default_size(980, 680); self.set_icon_name("wonda-store")
+        self.set_wmclass("wonda-store", "Wonda-store"); self.get_style_context().add_class("store")
+        p = Gtk.CssProvider(); p.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); self.add(sw)
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=24); sw.add(v)
+        self.q = Gtk.SearchEntry(placeholder_text="Search apps"); self.q.get_style_context().add_class("search")
+        self.q.set_size_request(420, -1); self.q.set_halign(Gtk.Align.CENTER); self.q.connect("activate", self.search); v.pack_start(self.q, False, False, 0)
+        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4); hero.get_style_context().add_class("hero")
+        a = Gtk.Label(label="Get the apps you love", xalign=0); a.get_style_context().add_class("herot"); hero.pack_start(a, False, False, 0)
+        hero.pack_start(Gtk.Label(label="Free, from each app's official source. Also on the command line: winget install <app>", xalign=0), False, False, 0)
+        v.pack_start(hero, False, False, 0)
+        self.flow = Gtk.FlowBox(max_children_per_line=3, min_children_per_line=2, selection_mode=Gtk.SelectionMode.NONE,
+                                column_spacing=12, row_spacing=12, homogeneous=True)
+        v.pack_start(self.flow, False, False, 0)
+        self.fill([(k, n, d, i, p) for k, n, d, i, p in APPS])
+        self.connect("destroy", Gtk.main_quit); self.show_all()
+
+    def fill(self, items):
+        for c in self.flow.get_children(): c.destroy()
+        theme = Gtk.IconTheme.get_default()
+        for key, name, desc, icon, pkg in items:
+            c = Gtk.Box(spacing=12); c.get_style_context().add_class("card")
+            ic = icon if theme.has_icon(icon) else "wonda-store"
+            im = Gtk.Image.new_from_icon_name(ic, Gtk.IconSize.DIALOG); im.set_pixel_size(48); c.pack_start(im, False, False, 0)
+            t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+            n = Gtk.Label(label=name, xalign=0); n.get_style_context().add_class("name"); n.set_ellipsize(Pango.EllipsizeMode.END)
+            d = Gtk.Label(label=desc, xalign=0); d.get_style_context().add_class("sub"); d.set_ellipsize(Pango.EllipsizeMode.END)
+            t.pack_start(n, False, False, 0); t.pack_start(d, False, False, 0); c.pack_start(t, True, True, 0)
+            own = installed(pkg)
+            b = Gtk.Button(label="Installed" if own else "Get"); b.get_style_context().add_class("owned" if own else "get")
+            b.set_valign(Gtk.Align.CENTER); b.set_sensitive(not own)
+            b.connect("clicked", self.get, key, pkg); c.pack_end(b, False, False, 0)
+            self.flow.add(c)
+        self.flow.show_all()
+
+    def get(self, b, key, pkg):
+        b.set_label("Installing\u2026"); b.set_sensitive(False)
+        def done(rc, out):
+            ok = installed(pkg)
+            b.set_label("Installed" if ok else "Try again"); b.set_sensitive(not ok)
+            return False
+        run_winget(["install", key], done)
+
+    def search(self, e):
+        q = e.get_text().strip()
+        if not q: self.fill(APPS); return
+        out = subprocess.run(["apt-cache", "search", "--names-only", q], capture_output=True, text=True).stdout.splitlines()[:30]
+        items = [a for a in APPS if q.lower() in (a[0] + a[1]).lower()]
+        for l in out:
+            pkg, _, desc = l.partition(" - ")
+            items.append((pkg, pkg, desc, pkg, pkg))
+        self.fill(items)
+
+
+if __name__ == "__main__":
+    Store(); Gtk.main()

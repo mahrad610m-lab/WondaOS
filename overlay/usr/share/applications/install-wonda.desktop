@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Install WondaOS
+Comment=Install WondaOS Everest to this computer
+Exec=/usr/local/bin/install-wonda
+Icon=wonda
+Terminal=false
+Categories=System;

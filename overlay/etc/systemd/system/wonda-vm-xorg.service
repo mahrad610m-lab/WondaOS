@@ -1,0 +1,8 @@
+[Unit]
+Description=WondaOS: tune Xorg for virtual machines
+Before=display-manager.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wonda-vm-xorg
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,53 @@
+/* WondaOS installer - light, rounded, Windows 11-inspired (original). Accent #0067C0 */
+QWidget { font-family: "Selawik", "Noto Sans"; font-size: 10pt; color: #1b1b1b; }
+/* v6: Windows 11 Setup-style white card (window is borderless + rounded by wonda-setup-backdrop) */
+#mainApp, QDialog { background: #FFFFFF; }
+#sidebarApp { background: #FFFFFF; border: none; }
+#sidebarApp QLabel { color: #1B1B1B; }
+#sidebarMenuApp { background: #FFFFFF; border: none; }
+#navigationApp, #navigationApp QWidget { background: #FFFFFF; }
+QPushButton {
+  background: #FBFBFB; border: 1px solid #E0E0E0; border-bottom: 1px solid #C8C8C8; border-radius: 4px;
+  padding: 7px 22px; min-height: 20px; min-width: 96px;
+}
+QPushButton:hover { background: #F6F6F6; }
+QPushButton:pressed { background: #EDEDED; color: #5d5d5d; }
+QPushButton:default, #view-button-next, #view-button-install {
+  background: #0067C0; color: #FFFFFF; border: 1px solid #005AA8;
+}
+QPushButton:default:hover, #view-button-next:hover { background: #1975C5; }
+QPushButton:disabled { background: #F5F5F5; color: #A0A0A0; border-color: #E5E5E5; }
+QComboBox, QLineEdit, QSpinBox {
+  background: #FFFFFF; border: 1px solid #D1D1D1; border-bottom: 2px solid #8A8A8A;
+  border-radius: 6px; padding: 4px 8px; min-height: 22px;
+}
+QComboBox:focus, QLineEdit:focus { border-bottom: 2px solid #0067C0; }
+QComboBox QAbstractItemView { background: #FFFFFF; border: 1px solid #D1D1D1; border-radius: 6px;
+  selection-background-color: #E5F1FB; selection-color: #1b1b1b; }
+QListView, QTreeView, QTableView {
+  background: #FFFFFF; border: 1px solid #E5E5E5; border-radius: 8px;
+  selection-background-color: #E5F1FB; selection-color: #1b1b1b; alternate-background-color: #FAFAFA;
+}
+QRadioButton::indicator, QCheckBox::indicator { width: 18px; height: 18px; }
+QProgressBar { background: #E1E1E1; border: none; border-radius: 2px; max-height: 4px; min-height: 4px; text-align: center; color: transparent; }
+QProgressBar::chunk { background: #0067C0; border-radius: 2px; }
+QScrollBar:vertical { background: transparent; width: 8px; }
+QScrollBar::handle:vertical { background: #C2C2C2; border-radius: 4px; min-height: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
+QGroupBox { border: 1px solid #E5E5E5; border-radius: 8px; margin-top: 12px; background: #FFFFFF; }
+QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
+#partitionBarView, #partitionLabelsView { background: transparent; }
+/* Summary page: keep its scroll area and item cards visibly styled (page rendered blank in test 2026-11-22) */
+#summaryStep QScrollArea, #summaryStep QScrollArea > QWidget > QWidget { background: #F3F3F3; border: none; }
+#summaryTitle { font-size: 11pt; color: #1b1b1b; padding: 4px 0 8px 0; }
+#summaryItemTitle { font-size: 14pt; color: #1b1b1b; padding-top: 6px; }
+#summaryItemBody { background: #FFFFFF; color: #1b1b1b; border: 1px solid #E5E5E5; border-radius: 8px; padding: 10px; }
+/* v6 Win11 Setup touches */
+QLabel#mainTitle, #welcomeStep QLabel#mainText { font-family: "Selawik Light"; font-size: 20pt; }
+QPushButton:default, #view-button-next, #view-button-install { border-radius: 4px; border-bottom: 1px solid #003E73; }
+QRadioButton::indicator:checked { border-radius: 9px; }
+QComboBox, QLineEdit, QSpinBox { border-radius: 4px; border: 1px solid #E5E5E5; border-bottom: 1px solid #8A8A8A; background: #FBFBFB; }
+QComboBox:focus, QLineEdit:focus { border-bottom: 2px solid #0067C0; background: #FFFFFF; }
+QListView, QTreeView, QTableView { border-radius: 6px; }
+QLabel#mainText { font-family: "Selawik Light"; font-weight: normal; color: #1B1B1B; }
+QQuickWidget, #slideshow, #slideshowFrame { border: none; background: #FFFFFF; }

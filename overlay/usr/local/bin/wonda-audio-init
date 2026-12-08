@@ -1,0 +1,10 @@
+#!/bin/sh
+# First login: make sure the default output is unmuted at a gentle volume (60%). Runs once per user.
+M="$HOME/.config/wonda-audio-set"
+[ -e "$M" ] && exit 0
+for i in $(seq 1 30); do wpctl inspect @DEFAULT_AUDIO_SINK@ >/dev/null 2>&1 && break; sleep 2; done
+wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 2>/dev/null
+wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.6 2>/dev/null
+for c in Master PCM Speaker Headphone; do amixer -q sset "$c" 80% unmute 2>/dev/null; done
+wpctl inspect @DEFAULT_AUDIO_SINK@ >/dev/null 2>&1 && { mkdir -p "$HOME/.config"; touch "$M"; }
+exit 0

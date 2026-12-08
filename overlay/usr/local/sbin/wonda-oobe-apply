@@ -1,0 +1,28 @@
+#!/bin/sh
+# WondaOS first-boot setup helper (root). Only these fixed actions; called by wonda-oobe through a one-shot sudo
+# rule (/etc/sudoers.d/wonda-oobe) that "finish" deletes. The target user is the one who invoked sudo.
+set -e
+U="${SUDO_USER:-}"
+case "$1" in
+  timezone) [ -e "/usr/share/zoneinfo/$2" ] || exit 2; ln -sf "/usr/share/zoneinfo/$2" /etc/localtime; echo "$2" > /etc/timezone
+            timedatectl set-timezone "$2" 2>/dev/null || true ;;
+  keyboard) L=$(echo "$2" | tr -cd 'a-z,'); V=$(echo "$3" | tr -cd 'a-z0-9_,')
+            cat > /etc/default/keyboard <<K
+XKBMODEL="pc105"
+XKBLAYOUT="$L"
+XKBVARIANT="$V"
+XKBOPTIONS="grp:alt_shift_toggle"
+BACKSPACE="guess"
+K
+            ;;
+  hostname) echo "$2" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9-]{0,14}$' || exit 2
+            old=$(hostname); hostnamectl set-hostname "$2" 2>/dev/null || echo "$2" > /etc/hostname
+            sed -i "s/\b$old\b/$2/g" /etc/hosts; grep -q "127.0.1.1" /etc/hosts || echo "127.0.1.1 $2" >> /etc/hosts ;;
+  fullname) [ -n "$U" ] && [ "$U" != root ] || exit 2; chfn -f "$(echo "$2" | tr -d ':,=')" "$U" ;;
+  password) [ -n "$U" ] && [ "$U" != root ] || exit 2; read -r pw; [ -n "$pw" ] || exit 0
+            printf '%s:%s\n' "$U" "$pw" | chpasswd ;;
+  apps)     P=$(echo "$2" | tr -cd 'a-z,'); mkdir -p /var/lib/wonda; echo "$P" > /var/lib/wonda/app-picks
+            systemctl start --no-block wonda-firstnet.service 2>/dev/null || true ;;
+  finish)   rm -f /etc/sudoers.d/wonda-oobe ;;
+  *) exit 2 ;;
+esac

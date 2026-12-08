@@ -1,0 +1,143 @@
+#!/usr/bin/python3
+"""Wine+ Game Setup - pick a Windows .exe, choose or create a prefix, toggle DXVK / VKD3D-Proton, run."""
+import os, subprocess, threading
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib, GdkPixbuf
+
+GAMES = os.path.expanduser("~/Games")
+DEFAULT = os.path.expanduser("~/.wine")
+LOGO = "/usr/share/icons/hicolor/64x64/apps/wonda.png"
+HAS_VKD3D = os.path.isdir("/usr/share/wineplus/vkd3d-proton")
+CSS = b"""
+window { background: #F3F3F3; } * { font-family: "Selawik", "Noto Sans"; }
+.card { background: #FFFFFF; border: 1px solid #E5E5E5; border-radius: 8px; padding: 14px; }
+.title { font-size: 20px; font-weight: 600; color: #1b1b1b; }
+.sub, .hint { color: #5d5d5d; }
+.hint { font-size: 9pt; }
+.h { font-weight: 600; color: #1b1b1b; }
+button { border-radius: 6px; padding: 5px 14px; }
+button.accent { background: #0067C0; color: #FFFFFF; border: 1px solid #005AA8; background-image: none; }
+button.accent:hover { background: #1975C5; }
+button.accent:disabled { background: #F5F5F5; color: #A0A0A0; border-color: #E5E5E5; }
+"""
+
+
+def prefixes():
+    out = [("Default (~/.wine)", DEFAULT)]
+    if os.path.isdir(GAMES):
+        for n in sorted(os.listdir(GAMES)):
+            if os.path.isdir(os.path.join(GAMES, n)):
+                out.append((n, os.path.join(GAMES, n)))
+    return out
+
+
+class App(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Wine+ Game Setup")
+        self.set_default_size(580, 0); self.set_position(Gtk.WindowPosition.CENTER); self.set_icon_name("wonda-wineplus")
+        prov = Gtk.CssProvider(); prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=20); self.add(box)
+        head = Gtk.Box(spacing=12); box.pack_start(head, False, False, 0)
+        try:
+            head.pack_start(Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_size(LOGO, 44, 44)), False, False, 0)
+        except Exception:
+            pass
+        tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); head.pack_start(tb, False, False, 0)
+        l = Gtk.Label(label="Wine+ Game Setup", xalign=0); l.get_style_context().add_class("title"); tb.pack_start(l, False, False, 0)
+        l = Gtk.Label(label="Run Windows games and apps with Wine, DXVK and VKD3D-Proton", xalign=0)
+        l.get_style_context().add_class("sub"); tb.pack_start(l, False, False, 0)
+
+        c1 = self.card(box, "1. Program")
+        self.exe = Gtk.FileChooserButton(title="Choose a Windows program", action=Gtk.FileChooserAction.OPEN)
+        f = Gtk.FileFilter(); f.set_name("Windows programs (*.exe, *.msi)")
+        for pat in ("*.exe", "*.EXE", "*.msi", "*.MSI"): f.add_pattern(pat)
+        self.exe.add_filter(f); self.exe.connect("file-set", self.changed); c1.pack_start(self.exe, False, False, 0)
+
+        c2 = self.card(box, "2. Wine prefix (a separate Windows 'C: drive')")
+        row = Gtk.Box(spacing=8); c2.pack_start(row, False, False, 0)
+        self.combo = Gtk.ComboBoxText(); row.pack_start(self.combo, True, True, 0)
+        row2 = Gtk.Box(spacing=8); c2.pack_start(row2, False, False, 0)
+        self.newname = Gtk.Entry(placeholder_text="New prefix name, e.g. MyGame"); row2.pack_start(self.newname, True, True, 0)
+        b = Gtk.Button(label="Create"); b.connect("clicked", self.create); row2.pack_start(b, False, False, 0)
+        self.fill()
+
+        c3 = self.card(box, "3. Graphics")
+        self.dxvk = Gtk.CheckButton(label="DXVK (Direct3D 8/9/10/11 → Vulkan)"); self.dxvk.set_active(True)
+        c3.pack_start(self.dxvk, False, False, 0)
+        self.vkd3d = Gtk.CheckButton(label="VKD3D-Proton (Direct3D 12 → Vulkan)"); self.vkd3d.set_sensitive(HAS_VKD3D)
+        c3.pack_start(self.vkd3d, False, False, 0)
+        h = Gtk.Label(label="Needs Vulkan. In a virtual machine Vulkan is software-only, so heavy 3D games will be slow; "
+                            "games with anti-cheat do not run.", xalign=0, wrap=True)
+        h.get_style_context().add_class("hint"); c3.pack_start(h, False, False, 0)
+
+        self.status = Gtk.Label(label="Choose a program to start.", xalign=0, wrap=True); box.pack_start(self.status, False, False, 0)
+        bb = Gtk.Box(spacing=8); box.pack_start(bb, False, False, 0)
+        self.run = Gtk.Button(label="Run"); self.run.get_style_context().add_class("accent"); self.run.set_sensitive(False)
+        self.run.connect("clicked", self.go); bb.pack_end(self.run, False, False, 0)
+        b = Gtk.Button(label="Winetricks"); b.connect("clicked", self.tricks); bb.pack_end(b, False, False, 0)
+        b = Gtk.Button(label="Open C: drive"); b.connect("clicked", self.opendir); bb.pack_start(b, False, False, 0)
+        self.connect("destroy", Gtk.main_quit)
+
+    def card(self, box, title):
+        c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8); c.get_style_context().add_class("card")
+        l = Gtk.Label(label=title, xalign=0); l.get_style_context().add_class("h"); c.pack_start(l, False, False, 0)
+        box.pack_start(c, False, False, 0); return c
+
+    def fill(self, select=None):
+        self.combo.remove_all(); self.paths = []
+        for i, (n, p) in enumerate(prefixes()):
+            self.combo.append_text(n); self.paths.append(p)
+            if p == select: self.combo.set_active(i)
+        if self.combo.get_active() < 0: self.combo.set_active(0)
+
+    def prefix(self):
+        return self.paths[max(self.combo.get_active(), 0)]
+
+    def changed(self, *_):
+        self.run.set_sensitive(bool(self.exe.get_filename()))
+        self.status.set_text(f"Ready: {os.path.basename(self.exe.get_filename() or '')}")
+
+    def create(self, *_):
+        n = "".join(ch for ch in self.newname.get_text().strip() if ch.isalnum() or ch in "-_ .")
+        if not n: self.status.set_text("Type a name for the new prefix first."); return
+        p = os.path.join(GAMES, n); os.makedirs(p, exist_ok=True); self.newname.set_text("")
+        self.fill(p); self.status.set_text(f"Prefix '{n}' will be set up when you press Run.")
+
+    def setup(self, then):
+        p = self.prefix()
+        args = ["wineplus-prefix", p, "--dxvk" if self.dxvk.get_active() else "--no-dxvk"]
+        if HAS_VKD3D: args.append("--vkd3d" if self.vkd3d.get_active() else "--no-vkd3d")
+        self.run.set_sensitive(False); self.status.set_text("Preparing prefix… (first run can take a few minutes)")
+        def work():
+            r = subprocess.run(args, capture_output=True, text=True)
+            GLib.idle_add(then, p, r.returncode, (r.stdout + r.stderr).strip().splitlines()[-1:] or [""])
+        threading.Thread(target=work, daemon=True).start()
+
+    def go(self, *_):
+        exe = self.exe.get_filename()
+        def launch(p, rc, last):
+            env = dict(os.environ, WINEPREFIX=p)
+            if exe.lower().endswith(".msi"):
+                subprocess.Popen(["wine", "msiexec", "/i", exe], env=env, cwd=os.path.dirname(exe), start_new_session=True)
+            else:
+                subprocess.Popen(["wine", "start", "/unix", exe], env=env, cwd=os.path.dirname(exe), start_new_session=True)
+            self.status.set_text(f"{last[0]}  •  Started {os.path.basename(exe)}"); self.run.set_sensitive(True)
+            return False
+        self.setup(launch)
+
+    def tricks(self, *_):
+        env = dict(os.environ, WINEPREFIX=self.prefix())
+        try:
+            subprocess.Popen(["winetricks", "--gui"], env=env, start_new_session=True)
+        except FileNotFoundError:
+            self.status.set_text("winetricks is not installed.")
+
+    def opendir(self, *_):
+        p = os.path.join(self.prefix(), "drive_c")
+        subprocess.Popen(["xdg-open", p if os.path.isdir(p) else os.path.expanduser("~")], start_new_session=True)
+
+
+if __name__ == "__main__":
+    App().show_all(); Gtk.main()

@@ -1,0 +1,54 @@
+#!/usr/bin/python3
+"""Wonda emoji panel (Super+.) - original code. Click an emoji to type it into the window you were in (xdotool) and
+copy it to the clipboard. Uses the Noto Color Emoji font (OFL). Runs only while open."""
+import os, subprocess, sys
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib
+
+GROUPS = [("Smileys", "😀😃😄😁😆😅😂🤣🙂🙃😉😊😇🥰😍🤩😘😗😚😋😛😜🤪😝🤗🤭🤔🤐😐😑😶😏😒🙄😬😌😔😪😴😷🤒🤕🥳😎🤓🧐😕😟🙁😮😯😲😳🥺😦😧😨😰😥😢😭😱😖😣😞😓😩😫🥱😤😡😠🤯"),
+          ("People", "👋🤚🖐✋🖖👌🤌🤏✌🤞🤟🤘🤙👈👉👆👇☝👍👎✊👊🤛🤜👏🙌👐🤲🤝🙏💪🧠👀👁👄👶🧒👦👧🧑👨👩🧓👴👵"),
+          ("Nature", "🐶🐱🐭🐹🐰🦊🐻🐼🐨🐯🦁🐮🐷🐸🐵🐔🐧🐦🐤🦆🦅🦉🐺🐴🦄🐝🦋🐌🐞🌸🌹🌺🌻🌼🌷🌱🌲🌳🌴🌵🍀🍁🍂🌍🌙⭐🌟✨⚡🔥🌈☀🌤⛅🌧❄☃🌊"),
+          ("Food", "🍏🍎🍐🍊🍋🍌🍉🍇🍓🫐🍒🍑🥭🍍🥥🥝🍅🥑🥦🥕🌽🌶🥐🍞🧀🥚🍳🥞🍔🍟🍕🌭🥪🌮🍝🍜🍣🍤🍦🍩🍪🎂🍰🧁🍫🍬☕🍵🧃🥤"),
+          ("Symbols", "❤🧡💛💚💙💜🖤🤍🤎💔❣💕💞💓💗💖💘💝✅☑✔❌❎➕➖➗✖💯🔆🔅⚠🚫⭕🔴🟠🟡🟢🔵🟣⚫⚪🔶🔷💬💭🗯♻⚙🔒🔓🔑🎵🎶🎉🎊🎁🏆⚽🏀🎮🎲🚀✈🚗🏠💡📌📎✏📝📅📷💻📱⌚")]
+CSS = b"""
+window.emo { background: rgba(243,243,243,0.97); border: 1px solid rgba(0,0,0,0.10); border-radius: 8px; }
+button.e { background: transparent; border: none; box-shadow: none; background-image: none; border-radius: 4px; padding: 2px; min-width: 38px; min-height: 36px;
+  font-family: "Noto Color Emoji"; font-size: 17pt; transition: background-color 83ms linear; }
+button.e:hover { background: rgba(0,0,0,0.06); }
+button.e:active { background: rgba(0,0,0,0.10); }
+notebook header { background: transparent; border: none; }
+notebook header tab { padding: 4px 10px; border-radius: 4px; }
+notebook header tab label { font-family: "Selawik"; font-size: 9.5pt; }
+entry { border-radius: 4px; }
+"""
+
+
+class Panel(Gtk.Window):
+    def __init__(self):
+        super().__init__(); self.set_wmclass("wonda-emoji", "Wonda-emoji"); self.set_title("Emoji")
+        self.set_decorated(False); self.set_keep_above(True); self.set_skip_taskbar_hint(True); self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+        self.get_style_context().add_class("emo"); self.set_default_size(420, 380)
+        x, y = Gdk.Display.get_default().get_default_seat().get_pointer().get_position()[1:]
+        self.move(max(0, x - 40), max(0, y - 20))
+        p = Gtk.CssProvider(); p.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(self.get_screen(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        nb = Gtk.Notebook(); self.add(nb)
+        for name, chars in GROUPS:
+            fb = Gtk.FlowBox(max_children_per_line=10, selection_mode=Gtk.SelectionMode.NONE, homogeneous=True)
+            for ch in chars:
+                if ord(ch) in (0xFE0F,): continue
+                b = Gtk.Button(label=ch); b.get_style_context().add_class("e"); b.connect("clicked", self.pick, ch); fb.add(b)
+            sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); sw.add(fb); nb.append_page(sw, Gtk.Label(label=name))
+        self.connect("key-press-event", lambda w, e: e.keyval == Gdk.KEY_Escape and Gtk.main_quit())
+        self.connect("focus-out-event", lambda *_: GLib.timeout_add(200, Gtk.main_quit) and False)
+        self.show_all()
+
+    def pick(self, b, ch):
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(ch, -1); Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).store()
+        self.hide()
+        GLib.timeout_add(120, lambda: (subprocess.run(["xdotool", "type", "--delay", "0", ch]), Gtk.main_quit()) and False)
+
+
+if __name__ == "__main__":
+    Panel(); Gtk.main()

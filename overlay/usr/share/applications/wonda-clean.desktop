@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Wonda Clean
+Comment=Free space: package cache, thumbnails, trash and old logs
+Exec=/usr/local/bin/wonda-clean
+Icon=bleachbit
+Terminal=false
+Categories=System;Utility;
+Keywords=clean;cleanup;disk;space;hygiene;

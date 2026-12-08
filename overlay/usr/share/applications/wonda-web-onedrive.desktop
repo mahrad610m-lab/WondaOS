@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OneDrive
+GenericName=Cloud files
+Comment=Cloud files (web app, opens in its own window; Microsoft account sign-in on Microsoft's site)
+Exec=/usr/local/bin/wonda-webapp https://onedrive.live.com/ onedrive
+Icon=wonda-web-cloud
+StartupWMClass=WondaWeb-onedrive
+Categories=Office;X-Wonda-Microsoft;
+Keywords=microsoft;365;office;web;

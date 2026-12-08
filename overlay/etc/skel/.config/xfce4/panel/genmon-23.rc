@@ -1,0 +1,5 @@
+Command=/usr/local/bin/wonda-qs-status
+UseLabel=0
+Text=
+UpdatePeriod=10000
+Font=Selawik 9

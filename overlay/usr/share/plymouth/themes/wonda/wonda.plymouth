@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Wonda
+Description=WondaOS boot: logo with spinning ring of dots, no text
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/wonda
+ScriptFile=/usr/share/plymouth/themes/wonda/wonda.script

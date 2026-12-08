@@ -1,0 +1,27 @@
+/* WondaOS Everest: Files styled like a Win11 File Explorer window (Mica-like tinted surfaces, rounded tabs,
+   command-bar toolbar in the title bar, soft navigation pane). Original CSS for Thunar 4.20. */
+window.thunar, window.thunar .view, window.thunar iconview, window.thunar treeview.view { background-color: #1F2129; }
+window.thunar headerbar, window.thunar .titlebar { background: #191B22; border: none; box-shadow: none; min-height: 44px; padding: 0 6px; }
+window.thunar headerbar button, window.thunar toolbar button { border-radius: 4px; min-height: 30px; min-width: 32px; padding: 0 6px;
+  background: transparent; border: none; box-shadow: none; transition: background-color 167ms cubic-bezier(0,0,0,1); }
+window.thunar headerbar button:hover, window.thunar toolbar button:hover { background: rgba(255,255,255,0.06); }
+window.thunar headerbar button:active, window.thunar toolbar button:active { background: rgba(255,255,255,0.10); }
+window.thunar .path-bar button, window.thunar .location-button { border-radius: 4px; padding: 0 6px; }
+window.thunar .path-bar, window.thunar entry { background: #2A2C34; border: 1px solid rgba(255,255,255,0.08); border-radius: 4px; min-height: 30px; }
+window.thunar entry:focus { border-bottom: 2px solid #0067C0; }
+/* tabs: rounded top, selected tab merges with the page */
+window.thunar notebook > header { background: #191B22; border: none; box-shadow: none; padding: 4px 8px 0 8px; }
+window.thunar notebook > header tab { border-radius: 8px 8px 0 0; padding: 6px 14px; margin: 0 2px; min-width: 120px;
+  background: transparent; border: none; box-shadow: none; transition: background-color 167ms cubic-bezier(0,0,0,1); }
+window.thunar notebook > header tab:hover { background: rgba(255,255,255,0.06); }
+window.thunar notebook > header tab:checked { background: #1F2129; box-shadow: none; }
+window.thunar notebook > header tab button { min-height: 18px; min-width: 18px; padding: 0; border-radius: 4px; }
+/* navigation pane */
+window.thunar .sidebar, window.thunar .shortcuts-pane, window.thunar .shortcuts-pane treeview, window.thunar placessidebar,
+window.thunar .sidebar treeview.view { background-color: #1B1D24; border: none; }
+window.thunar .sidebar treeview.view, window.thunar .shortcuts-pane treeview.view { padding: 4px 0; }
+window.thunar .sidebar treeview.view:selected, window.thunar treeview.view:selected { background: #2E4A66; color: #FFFFFF; border-radius: 4px; }
+window.thunar iconview:selected, window.thunar .view:selected { background: #2E4A66; color: #FFFFFF; border-radius: 4px; }
+window.thunar paned > separator { background: transparent; min-width: 1px; background-image: none; }
+/* status bar with item count */
+window.thunar statusbar { background: #1B1D24; color: #B8B8B8; font-size: 9pt; padding: 2px 10px; border-top: 1px solid rgba(255,255,255,0.08); min-height: 22px; }

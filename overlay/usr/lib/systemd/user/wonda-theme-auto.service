@@ -1,0 +1,8 @@
+[Unit]
+Description=WondaOS automatic light/dark mode check
+ConditionUser=!@system
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/wonda-theme check
+Nice=10

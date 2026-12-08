@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Microsoft apps
+Comment=Word, Excel, PowerPoint, Outlook, OneDrive, Teams, OneNote, To Do and Copilot on the web
+Exec=/usr/local/bin/wonda-start
+Icon=wonda-msapps
+NoDisplay=true

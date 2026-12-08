@@ -1,0 +1,18 @@
+/* WondaOS sign-in / lock screen (lightdm-gtk-greeter): big clock over a blurred wallpaper, glassy login card. */
+@import url("/usr/share/themes/Fluent-round-Light/gtk-3.0/gtk.css");
+* { font-family: "Selawik", "Noto Sans"; }
+#panel_window { background: transparent; box-shadow: none; border: none; color: #FFFFFF; }
+#panel_window menubar, #panel_window menubar > menuitem { background: transparent; color: #FFFFFF; box-shadow: none; border: none; }
+#panel_window menubar > menuitem label { color: #FFFFFF; font-size: 44pt; font-weight: 300; text-shadow: 0 1px 6px rgba(0,0,0,0.35); }
+#panel_window menubar > menuitem:hover { background: transparent; }
+#login_window, #restart_dialog, #shutdown_dialog { background: rgba(255,255,255,0.22); border: 1px solid rgba(255,255,255,0.35);
+  border-radius: 14px; box-shadow: 0 8px 30px rgba(0,0,0,0.25); padding: 18px; }
+#login_window label, #login_window #user_combobox { color: #FFFFFF; font-size: 15pt; }
+#login_window entry { background: rgba(255,255,255,0.88); color: #1b1b1b; border-radius: 6px; border: none;
+  border-bottom: 2px solid #0067C0; min-height: 30px; font-size: 11pt; }
+#login_window button { background: #0067C0; color: #FFFFFF; border-radius: 6px; border: none; background-image: none; }
+#user_image { border-radius: 96px; border: 2px solid rgba(255,255,255,0.7); }
+#buttonbox_frame { background: transparent; border: none; }
+/* big Win11-style lock clock (two ids beat the greeter's own provider) */
+#panel_window #clock_menuitem, #panel_window #clock_menuitem label { color: #FFFFFF; font-size: 48pt; font-weight: 300; padding: 40px 0 0 0;
+  text-shadow: 0 1px 6px rgba(0,0,0,0.35); background: transparent; }

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- WondaOS default account picture (original): light grey disc, soft white head-and-shoulders silhouette -->
+  <defs>
+    <clipPath id="c"><circle cx="128" cy="128" r="128"/></clipPath>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#D9DCE1"/><stop offset="1" stop-color="#C5C9D0"/></linearGradient>
+  </defs>
+  <g clip-path="url(#c)">
+    <rect width="256" height="256" fill="url(#bg)"/>
+    <circle cx="128" cy="100" r="46" fill="#F7F8FA"/>
+    <path d="M30 262 C30 196 74 160 128 160 C182 160 226 196 226 262 Z" fill="#F7F8FA"/>
+  </g>
+</svg>

@@ -1,0 +1,21 @@
+#!/bin/sh
+# Live session helper: keep "Install WondaOS" as the only desktop icon (trusted), hide volume icons,
+# and autostart Calamares when booted via the "Install WondaOS" GRUB entry.
+mkdir -p "$HOME/Desktop"
+# drop any other launcher (e.g. Debian's calamares install-debian.desktop) from the desktop
+for f in "$HOME"/Desktop/*.desktop; do
+  [ -e "$f" ] || continue
+  [ "$(basename "$f")" = install-wonda.desktop ] || rm -f "$f"
+done
+D="$HOME/Desktop/install-wonda.desktop"
+[ -e "$D" ] || cp /usr/share/applications/install-wonda.desktop "$D"
+chmod +x "$D"
+gio set "$D" metadata::xfce-exe-checksum "$(sha256sum "$D" | cut -d' ' -f1)" 2>/dev/null
+gio set "$D" metadata::trusted true 2>/dev/null
+# no Home/FileSystem/Trash/volume (floppy, CD, USB) icons on the desktop
+for k in show-home show-filesystem show-trash show-removable show-device-removable show-device-fixed \
+         show-network-removable show-unknown-removable show-unknown; do
+  xfconf-query -c xfce4-desktop -p /desktop-icons/file-icons/$k -n -t bool -s false 2>/dev/null
+done
+# (the "Install WondaOS" GRUB entry now boots the wonda-setup kiosk session instead)
+exit 0

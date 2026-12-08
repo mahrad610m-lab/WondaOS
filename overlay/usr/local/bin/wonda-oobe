@@ -1,0 +1,346 @@
+#!/usr/bin/python3
+"""WondaOS first sign-in welcome (OOBE), modelled on the look and motion of the Windows 11 first sign-in
+animation, written from scratch (no Microsoft code, text assets, fonts, sounds or images).
+Shown once per user after install, only while ~/.config/wonda-oobe-pending exists (created by the installer).
+
+Look: pure black opening, then a deep navy screen with soft blue light glows that drift and breathe behind
+centred light-weight white text; each line cross-fades into the next while the glow colour shifts a little;
+a small secondary line ("Don't turn off your PC") sits lower down during the waiting lines.
+Cheap: the glows are drawn into a tiny surface (1/8 size) and scaled up with a bilinear filter.
+Before the animation it shows the 25H2-style setup pages (oobewizard.py) unless --no-wizard.
+Options: --installing (show the first-boot "Installing WondaOS" stage first; with --record: [--from N] render it), --wizard-only, --page N (open the setup pages at page N), --force (ignore flag), --scene N (static scene N; -1 = black opening), --hold (stay on last scene),
+         --fps N (default 30), --record DIR SECONDS WxH [FPS] (offscreen PNG frames, no display needed)."""
+import math, os, sys, time
+import cairo
+
+FLAG = os.path.expanduser("~/.config/wonda-oobe-pending")
+ARGV = sys.argv
+RECORD = ARGV[ARGV.index("--record") + 1:ARGV.index("--record") + 5] if "--record" in ARGV else None
+FORCE = "--force" in ARGV or "--scene" in ARGV or RECORD
+if not os.path.exists(FLAG) and not FORCE:
+    sys.exit(0)
+STATIC = int(ARGV[ARGV.index("--scene") + 1]) if "--scene" in ARGV else None
+HOLD = "--hold" in ARGV
+FPS = int(ARGV[ARGV.index("--fps") + 1]) if "--fps" in ARGV else 30
+WIZARD = "--no-wizard" not in ARGV and STATIC is None and not RECORD
+WIZARD_ONLY = "--wizard-only" in ARGV
+PAGE = int(ARGV[ARGV.index("--page") + 1]) if "--page" in ARGV else 0
+# Everest: first boot after Setup -> "Installing WondaOS" stage (black, 5-dot ring, percent) that continues the
+# Plymouth install screen (wonda-firstboot writes /run/wonda-firstboot/progress) and fades into the setup pages.
+FB = "/run/wonda-firstboot"
+INSTALLING = "--installing" in ARGV or (os.path.exists(FB + "/progress") and STATIC is None and not RECORD)
+
+BLACK = 1.5          # pure #000 before anything appears
+FADE_IN, FADE_OUT = 0.9, 0.6
+OUTRO = 1.0          # whole screen fades away to the desktop
+# (main line, seconds on screen, show footer, size factor)
+SCENES = [("Hi", 4.2, False, 2.2),
+          ("We're getting things ready for you", 4.6, False, 1.0),
+          ("This might take a few minutes", 4.6, True, 1.0),
+          ("Please keep your PC on and plugged in", 4.6, True, 1.0),
+          ("Almost there", 3.6, True, 1.0),
+          ("Let's start", 3.4, False, 1.0)]
+FOOTER = "Don't turn off your PC"
+FONT = "Selawik Light"      # OFL Segoe-metric open font (NOT Segoe UI); fontconfig falls back to Noto Sans
+TOTAL = sum(s[1] for s in SCENES)
+BASE = (0.008, 0.020, 0.060)          # deep navy
+# glow colours per scene: (main glow, second glow)
+PAL = [((0.00, 0.36, 0.86), (0.10, 0.20, 0.70)),
+       ((0.00, 0.42, 0.90), (0.00, 0.30, 0.62)),
+       ((0.02, 0.48, 0.86), (0.18, 0.18, 0.66)),
+       ((0.00, 0.40, 0.92), (0.05, 0.36, 0.70)),
+       ((0.08, 0.36, 0.95), (0.22, 0.16, 0.70)),
+       ((0.00, 0.40, 0.88), (0.06, 0.26, 0.72))]
+
+
+def smooth(x):
+    x = max(0.0, min(1.0, x)); return x * x * (3 - 2 * x)
+
+
+def mix(a, b, f):
+    return tuple(a[k] + (b[k] - a[k]) * f for k in range(3))
+
+
+def starts():
+    acc, out = 0.0, []
+    for s in SCENES:
+        out.append(acc); acc += s[1]
+    return out
+
+
+ST = starts()
+
+
+def palette(t):
+    if t <= 0: return PAL[0]
+    for k in range(len(SCENES)):
+        if t < ST[k] + SCENES[k][1]:
+            # blend into the next scene's colours during the last 1.2 s of this scene
+            f = smooth((t - (ST[k] + SCENES[k][1] - 1.2)) / 1.2)
+            n = min(k + 1, len(PAL) - 1)
+            return tuple(mix(PAL[k][j], PAL[n][j], f) for j in range(2))
+    return PAL[-1]
+
+
+def text_alpha(k, t):
+    s, d = ST[k], SCENES[k][1]
+    if t < s or t > s + d: return 0.0
+    last = k == len(SCENES) - 1
+    a = smooth((t - s) / FADE_IN)
+    if not last: a *= smooth((s + d - t) / FADE_OUT)
+    return a
+
+
+def footer_alpha(t):
+    a = 0.0
+    for k, sc in enumerate(SCENES):
+        if not sc[2]: continue
+        s, d = ST[k], sc[1]
+        prev_on = k > 0 and SCENES[k - 1][2]; next_on = k + 1 < len(SCENES) and SCENES[k + 1][2]
+        if s <= t <= s + d:
+            fi = 1.0 if prev_on else smooth((t - s) / FADE_IN)
+            fo = 1.0 if next_on else smooth((s + d - t) / FADE_OUT)
+            a = max(a, fi * fo)
+    return a
+
+
+class Scene:
+    def __init__(self):
+        self.small = None
+
+    def glows(self, cr, W, H, t, bt):
+        """Soft drifting light behind the text, rendered at 1/8 size then scaled up."""
+        sw, sh = max(8, W // 8), max(8, H // 8)
+        if self.small is None or self.small.get_width() != sw:
+            self.small = cairo.ImageSurface(cairo.FORMAT_RGB24, sw, sh)
+        c = cairo.Context(self.small)
+        c.set_source_rgb(*BASE); c.paint()
+        g1, g2 = palette(t)
+        vis = smooth((t + 0.2) / 1.6)                    # the glow wakes up with "Hi"
+        breathe = 0.86 + 0.14 * math.sin(bt * 2 * math.pi / 6.0)
+        blobs = [  # (cx, cy, radius, colour, strength) in units of the small surface
+            (sw * (0.50 + 0.10 * math.sin(bt * 0.21)), sh * (0.56 + 0.06 * math.cos(bt * 0.17)), sw * 0.46, g1, 0.85),
+            (sw * (0.30 + 0.08 * math.cos(bt * 0.13)), sh * (0.38 + 0.08 * math.sin(bt * 0.19)), sw * 0.34, g2, 0.65),
+            (sw * (0.72 + 0.07 * math.sin(bt * 0.11 + 1)), sh * (0.70 + 0.05 * math.cos(bt * 0.23)), sw * 0.30, g2, 0.55),
+        ]
+        c.set_operator(cairo.OPERATOR_ADD)
+        for cx, cy, r, col, k in blobs:
+            a = k * vis * breathe
+            g = cairo.RadialGradient(cx, cy, 0, cx, cy, r)
+            g.add_color_stop_rgba(0.0, col[0], col[1], col[2], 0.55 * a)
+            g.add_color_stop_rgba(0.45, col[0], col[1], col[2], 0.22 * a)
+            g.add_color_stop_rgba(1.0, col[0], col[1], col[2], 0.0)
+            c.set_source(g); c.paint()
+        cr.save()
+        cr.scale(W / sw, H / sh)
+        cr.set_source_surface(self.small, 0, 0)
+        cr.get_source().set_filter(cairo.FILTER_BILINEAR)
+        cr.get_source().set_extend(cairo.EXTEND_PAD)
+        cr.paint()
+        cr.restore()
+
+    def text(self, cr, W, H, s, size, alpha, y):
+        if alpha <= 0.003: return
+        import gi
+        gi.require_version("Pango", "1.0"); gi.require_version("PangoCairo", "1.0")
+        from gi.repository import Pango, PangoCairo
+        lay = PangoCairo.create_layout(cr)
+        fd = Pango.FontDescription(f"{FONT} {size:.1f}"); fd.set_absolute_size(size * Pango.SCALE)
+        lay.set_font_description(fd); lay.set_text(s, -1)
+        lay.set_alignment(Pango.Alignment.CENTER); lay.set_width(int(W * 0.86 * Pango.SCALE))
+        lay.set_wrap(Pango.WrapMode.WORD)
+        _, lr = lay.get_pixel_extents()
+        cr.save()
+        cr.move_to((W - W * 0.86) / 2, y - lr.height / 2)
+        cr.set_source_rgba(1, 1, 1, alpha)
+        PangoCairo.show_layout(cr, lay)
+        cr.restore()
+
+    def draw(self, cr, W, H, t, bt):
+        cr.set_source_rgb(0, 0, 0); cr.paint()
+        if t < -0.2:            # black opening
+            return
+        self.glows(cr, W, H, t, bt)
+        base = H * 0.047                         # main line size (≈ 38 px at 800 px tall)
+        for k, sc in enumerate(SCENES):
+            a = text_alpha(k, t)
+            if a > 0: self.text(cr, W, H, sc[0], base * sc[3], a, H * 0.47)
+        self.text(cr, W, H, FOOTER, H * 0.024, footer_alpha(t) * 0.85, H * 0.62)
+
+
+class InstallScene:
+    """Black screen, ring of 5 chasing white dots (same motion as the Plymouth theme), Selawik text."""
+    PERIOD, LAG, NDOTS = 2.2, 0.12, 5
+    MIN_TIME, CLIMB, FADE = 4.0, 5.0, 0.7
+
+    def __init__(self):
+        try:
+            self.p0 = min(95, int(open(FB + "/progress").read().strip()))
+        except (OSError, ValueError):
+            self.p0 = 70
+
+    def pct(self, t):
+        done = os.path.exists(FB + "/done") or "--installing" in ARGV
+        p = self.p0 + (100 - self.p0) * smooth(t / self.CLIMB)
+        return int(p if done else min(p, 96))
+
+    def finished_at(self, t):     # time the stage starts fading, or None
+        return t if (t >= max(self.MIN_TIME, self.CLIMB) and self.pct(t) >= 100) else None
+
+    def text(self, cr, W, s, size, alpha, y, top=True):
+        import gi
+        gi.require_version("Pango", "1.0"); gi.require_version("PangoCairo", "1.0")
+        from gi.repository import Pango, PangoCairo
+        lay = PangoCairo.create_layout(cr)
+        fd = Pango.FontDescription(f"Selawik Semilight {size:.1f}"); fd.set_absolute_size(size * Pango.SCALE)
+        lay.set_font_description(fd); lay.set_text(s, -1)
+        _, lr = lay.get_pixel_extents()
+        cr.move_to((W - lr.width) / 2, y if top else y - lr.height)
+        cr.set_source_rgba(1, 1, 1, alpha); PangoCairo.show_layout(cr, lay)
+
+    def draw(self, cr, W, H, t, alpha=1.0):
+        cr.set_source_rgb(0, 0, 0); cr.paint()
+        k = max(1.0, H / 800.0)
+        cx, cy, r, dr = W / 2, H * 0.44, 18 * k, 3.5 * k
+        for j in range(self.NDOTS):
+            f = t - j * self.LAG
+            if f <= 0: continue
+            u = (f / self.PERIOD) % 1.0
+            e = u - 0.85 * math.sin(2 * math.pi * u) / (2 * math.pi)     # slow at the top, fast round the bottom
+            a = 2 * math.pi * e - math.pi / 2
+            cr.set_source_rgba(1, 1, 1, alpha)
+            cr.arc(cx + r * math.cos(a), cy + r * math.sin(a), dr, 0, 2 * math.pi); cr.fill()
+        self.text(cr, W, "Installing WondaOS", 26 * k, 0.96 * alpha, cy + 40 * k)
+        self.text(cr, W, f"Getting things ready  {self.pct(t)}%", 18 * k, 0.86 * alpha, cy + 80 * k)
+        self.text(cr, W, "Don't turn off your computer", 14 * k, 0.70 * alpha, H - 48 * k, top=False)
+
+
+def times_for(bt):
+    if STATIC is not None:
+        return (ST[STATIC] + SCENES[STATIC][1] * 0.55 if STATIC >= 0 else -1.0), bt
+    t = bt - BLACK
+    return (min(t, TOTAL - 0.01) if HOLD else t), bt
+
+
+def remove_flag():
+    try:
+        os.remove(FLAG)
+    except OSError:
+        pass
+
+
+if RECORD:          # offscreen frames for previews: --record DIR SECONDS WxH [FPS]
+    out, secs, size = RECORD[0], float(RECORD[1]), RECORD[2]
+    rfps = float(RECORD[3]) if len(RECORD) > 3 and not RECORD[3].startswith("--") else 12
+    W, H = map(int, size.split("x")); os.makedirs(out, exist_ok=True)
+    sc = Scene(); surf = cairo.ImageSurface(cairo.FORMAT_RGB24, W, H)
+    n = int(secs * rfps)
+    if "--installing" in ARGV:
+        ins = InstallScene(); ins.p0 = int(ARGV[ARGV.index("--from") + 1]) if "--from" in ARGV else 70
+        for i in range(n):
+            cr = cairo.Context(surf); ins.draw(cr, W, H, i / rfps)
+            surf.write_to_png(os.path.join(out, f"f{i:04d}.png"))
+        sys.exit(0)
+    for i in range(n):
+        bt = i / rfps; t, _ = times_for(bt)
+        cr = cairo.Context(surf); sc.draw(cr, W, H, t, bt)
+        if t >= TOTAL and not HOLD:
+            cr.set_source_rgba(0, 0, 0, min(1, (t - TOTAL) / OUTRO)); cr.paint()
+        surf.write_to_png(os.path.join(out, f"f{i:04d}.png"))
+    sys.exit(0)
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gtk, Gdk, GLib
+
+
+class OOBE(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Welcome")
+        self.set_decorated(False); self.set_keep_above(True)
+        mon = Gdk.Display.get_default().get_primary_monitor() or Gdk.Display.get_default().get_monitor(0)
+        geo = mon.get_geometry()
+        self.set_default_size(geo.width, geo.height); self.move(0, 0); self.fullscreen()
+        self.scene = Scene()
+        self.area = Gtk.DrawingArea(); self.area.connect("draw", self.on_draw)
+        self.wizard = None
+        self.connect("destroy", Gtk.main_quit)
+        self.connect("delete-event", lambda *_: True)      # can't be closed half way
+        if INSTALLING:
+            self.ins = InstallScene(); self.ins_area = Gtk.DrawingArea()
+            self.ins_area.connect("draw", lambda w, cr: self.ins.draw(cr, w.get_allocated_width(), w.get_allocated_height(),
+                                                                       time.monotonic() - self.ti0, self.ins_alpha()))
+            self.add(self.ins_area); self.ti0 = time.monotonic(); self.ins_end = None
+            GLib.timeout_add(33, self.ins_tick)
+            return
+        self.setup_pages()
+
+    def ins_alpha(self):
+        if self.ins_end is None: return 1.0
+        return max(0.0, 1 - smooth((time.monotonic() - self.ti0 - self.ins_end) / InstallScene.FADE))
+
+    def ins_tick(self):
+        t = time.monotonic() - self.ti0
+        if self.ins_end is None:
+            self.ins_end = self.ins.finished_at(t)
+        elif t > self.ins_end + InstallScene.FADE + 0.35:        # faded to black, short hold, then the setup pages
+            self.remove(self.ins_area); self.setup_pages(); self.show_all()
+            if self.wizard:
+                try: self.get_window().set_cursor(None)
+                except Exception: pass
+            return False
+        self.ins_area.queue_draw(); return True
+
+    def setup_pages(self):
+        if WIZARD:                      # 25H2-style setup pages first, then the "Hi" sequence
+            sys.path.insert(0, "/usr/local/lib/wonda")
+            try:
+                import oobewizard
+                self.wizard = oobewizard.Wizard(self.start_anim, PAGE)
+            except Exception as e:
+                print("wizard unavailable:", e, file=sys.stderr)
+        if self.wizard:
+            self.add(self.wizard)
+        else:
+            self.add(self.area); self.start_anim(first=True)
+
+    def start_anim(self, first=False):
+        if WIZARD_ONLY and not first:
+            self.finish(); return
+        if self.wizard:
+            self.remove(self.wizard); self.wizard = None; self.add(self.area); self.area.show()
+            try:
+                self.get_window().set_cursor(Gdk.Cursor.new_for_display(Gdk.Display.get_default(), Gdk.CursorType.BLANK_CURSOR))
+            except Exception:
+                pass
+        self.t0 = time.monotonic()
+        GLib.timeout_add(int(1000 / FPS), self.tick)
+
+    def tick(self):
+        t, _ = times_for(time.monotonic() - self.t0)
+        if STATIC is None and not HOLD:
+            if t >= TOTAL + OUTRO:
+                self.finish(); return False
+            if t >= TOTAL:
+                self.set_opacity(max(0.0, 1 - smooth((t - TOTAL) / OUTRO)))
+        self.area.queue_draw()
+        return True
+
+    def on_draw(self, w, cr):
+        t, bt = times_for(time.monotonic() - self.t0)
+        self.scene.draw(cr, w.get_allocated_width(), w.get_allocated_height(), t, bt)
+
+    def finish(self):
+        if not FORCE or "--force" in ARGV: remove_flag()
+        Gtk.main_quit()
+
+
+if __name__ == "__main__":
+    win = OOBE(); win.show_all()
+    if not win.wizard or INSTALLING:
+        try:
+            win.get_window().set_cursor(Gdk.Cursor.new_for_display(Gdk.Display.get_default(), Gdk.CursorType.BLANK_CURSOR))
+        except Exception:
+            pass
+    Gtk.main()

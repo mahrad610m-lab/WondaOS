@@ -1,0 +1,5 @@
+[Unit]
+Description=WondaOS device sound (%i)
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'up=$(cut -d. -f1 /proc/uptime); [ "$up" -gt 60 ] || exit 0; for u in $(loginctl list-sessions --no-legend | awk "{print \\$3}" | sort -u); do id=$(id -u $u) || continue; [ "$id" -ge 1000 ] || continue; runuser -u $u -- env XDG_RUNTIME_DIR=/run/user/$id DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$id/bus /usr/local/bin/wonda-sound %i; done'

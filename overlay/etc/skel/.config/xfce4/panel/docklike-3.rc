@@ -1,0 +1,13 @@
+[user]
+pinned=/usr/share/applications/chromium.desktop;/usr/share/applications/thunar.desktop;/usr/share/applications/org.xfce.mousepad.desktop;/usr/share/applications/xfce4-terminal.desktop;
+
+[general]
+indicatorStyle=5
+inactiveIndicatorStyle=5
+indicatorOrientation=0
+indicatorColorFromTheme=false
+activeColor=rgba(0,0,0,0)
+indicatorColor=rgba(0,0,0,0)
+inactiveColor=rgba(0,0,0,0)
+iconSize=26
+noWindowsListIfSingle=true

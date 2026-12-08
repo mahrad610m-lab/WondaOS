@@ -1,0 +1,4 @@
+#!/bin/sh
+# when a connection comes up, let the one-shot helper try again (it exits at once if there is nothing left to do)
+case "$2" in up|connectivity-change) systemctl start --no-block wonda-firstnet.service ;; esac
+exit 0

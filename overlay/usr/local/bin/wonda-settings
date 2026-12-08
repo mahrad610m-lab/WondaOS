@@ -1,0 +1,731 @@
+#!/usr/bin/python3
+"""WondaOS Settings - a Windows 11-style settings app (GTK3, original code).
+Wraps xfconf-query, nmcli, wpctl, xrandr, timedatectl, apt and friends.  wonda-settings [page]"""
+import os, sys, re, glob, shutil, pwd, socket, platform, subprocess, threading
+sys.path.insert(0, "/usr/local/lib/wonda")
+try:
+    import wondastyle as WS
+except ImportError:
+    WS = None
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib, Gio, GdkPixbuf, Pango
+
+CSS = b"""
+* { font-family: "Selawik", "Noto Sans"; }
+window.ws, .side, .content { background: #F3F3F3; }
+.side { padding: 8px 6px 8px 12px; }
+.uname { font-size: 11pt; font-weight: 600; color: #1b1b1b; }
+.sub { color: #616161; font-size: 9pt; }
+entry.search { background: #FFFFFF; border: 1px solid #E0E0E0; border-bottom: 2px solid #8A8A8A; border-radius: 6px; padding: 5px 10px; box-shadow: none; }
+entry.search:focus { border-bottom-color: #0067C0; }
+list.nav, list.nav row { background: transparent; }
+list.nav row { border-radius: 6px; padding: 7px 10px; margin: 1px 0; }
+list.nav row:hover { background: rgba(0,0,0,0.05); }
+list.nav row:selected { background: #FFFFFF; color: #1b1b1b; box-shadow: inset 3px 0 0 #0067C0; }
+list.nav row label { color: #1b1b1b; font-size: 10pt; }
+.title { font-size: 21pt; font-weight: 600; color: #1b1b1b; }
+.card { background: #FFFFFF; border: 1px solid #E5E5E5; border-radius: 6px; padding: 12px 16px; }
+.ctitle { font-size: 10.5pt; color: #1b1b1b; }
+.hdr2 { font-size: 10.5pt; font-weight: 600; color: #1b1b1b; margin-top: 10px; }
+button.accentbtn { background: #0067C0; color: #FFFFFF; border: 1px solid #005AA8; border-radius: 6px; padding: 5px 18px; background-image: none; box-shadow: none; }
+button.accentbtn:hover { background: #1975C5; }
+button.std { background: #FBFBFB; border: 1px solid #E0E0E0; border-radius: 6px; padding: 5px 16px; background-image: none; box-shadow: none; color: #1b1b1b; }
+button.std:hover { background: #F6F6F6; }
+button.swatch { border-radius: 6px; min-width: 36px; min-height: 36px; padding: 0; border: 2px solid transparent; background-image: none; box-shadow: none; }
+button.swatch.sel { border-color: #1b1b1b; }
+button.wp { padding: 2px; border-radius: 6px; border: 2px solid transparent; background: transparent; background-image: none; box-shadow: none; }
+button.wp:hover { border-color: #0067C0; }
+.big { font-size: 15pt; font-weight: 600; color: #1b1b1b; }
+textview, textview text { font-family: monospace; font-size: 8.5pt; background: #FFFFFF; color: #1b1b1b; }
+progressbar trough { min-height: 4px; border-radius: 2px; background: #E5E5E5; }
+progressbar progress { min-height: 4px; border-radius: 2px; background: #0067C0; }
+scale highlight { background: #0067C0; }
+switch:checked { background: #0067C0; border-color: #0067C0; }
+.modecard { background: #FFFFFF; border: 1px solid #E5E5E5; border-radius: 8px; padding: 8px 8px 10px 8px; }
+.modecard:hover { background: #FBFBFB; }
+.modecard.sel { border: 2px solid #0067C0; padding: 7px 7px 9px 7px; }
+.modename { font-size: 10.5pt; color: #1b1b1b; }
+.hero { background: #FFFFFF; border: 1px solid #E5E5E5; border-radius: 8px; padding: 26px 16px 22px 16px; }
+"""
+
+USER = pwd.getpwuid(os.getuid())
+FULLNAME = (USER.pw_gecos.split(",")[0] or USER.pw_name)
+
+
+def sh(cmd, timeout=10):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def bg(cmd, done=None, inp=None):
+    def run():
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, input=inp)
+            rc, out = r.returncode, (r.stdout + r.stderr).strip()
+        except OSError as e:
+            rc, out = 1, str(e)
+        if done: GLib.idle_add(done, rc, out)
+    threading.Thread(target=run, daemon=True).start()
+
+
+def xq(ch, prop, typ=None, val=None):
+    if val is None:
+        return sh(["xfconf-query", "-c", ch, "-p", prop])
+    subprocess.run(["xfconf-query", "-c", ch, "-p", prop, "-n", "-t", typ, "-s", str(val)])
+
+
+def root_cmd(cmd):
+    """prefer passwordless sudo (live session), else pkexec (asks for the password)"""
+    if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+        return ["sudo", "-n"] + cmd
+    return ["pkexec"] + cmd
+
+
+def lbl(text, cls=None, xalign=0, wrap=False):
+    l = Gtk.Label(label=text, xalign=xalign)
+    if wrap: l.set_line_wrap(True); l.set_max_width_chars(60)
+    if cls: l.get_style_context().add_class(cls)
+    return l
+
+
+def avatar_image(size):
+    """Account picture: ~/.face if the user set one, else the WondaOS default (grey disc + white silhouette)."""
+    for f in (os.path.expanduser("~/.face"), "/usr/share/wonda/avatar.svg", "/usr/share/pixmaps/wonda-avatar.png"):
+        try:
+            return Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(f, size, size, True))
+        except (GLib.Error, TypeError):
+            continue
+    im = Gtk.Image.new_from_icon_name("avatar-default", Gtk.IconSize.DIALOG); im.set_pixel_size(size); return im
+
+
+def card(icon, title, sub=None, widget=None, on_click=None):
+    ev = Gtk.EventBox()
+    b = Gtk.Box(spacing=14); b.get_style_context().add_class("card"); ev.add(b)
+    if icon:
+        im = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR); im.set_pixel_size(20); b.pack_start(im, False, False, 0)
+    v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+    v.pack_start(lbl(title, "ctitle"), False, False, 0)
+    if sub is not None:
+        s = lbl(sub, "sub"); s.set_ellipsize(Pango.EllipsizeMode.END); v.pack_start(s, False, False, 0); b.sub = s
+    b.pack_start(v, True, True, 0)
+    if widget is not None:
+        widget.set_valign(Gtk.Align.CENTER); b.pack_end(widget, False, False, 0)
+    if on_click:
+        b.pack_end(Gtk.Image.new_from_icon_name("go-next-symbolic", Gtk.IconSize.MENU), False, False, 0)
+        ev.connect("button-release-event", lambda *_: on_click())
+    ev.box = b
+    return ev
+
+
+def switch(active, cb):
+    s = Gtk.Switch(active=active); s.connect("notify::active", lambda w, _p: cb(w.get_active())); return s
+
+
+def button(text, cb, accent=False):
+    b = Gtk.Button(label=text); b.get_style_context().add_class("accentbtn" if accent else "std"); b.connect("clicked", lambda *_: cb()); return b
+
+
+def launch(cmd):
+    try:
+        subprocess.Popen(cmd, start_new_session=True)
+    except OSError:
+        pass
+
+
+def motion_on():
+    try:
+        return open(os.path.expanduser("~/.config/wonda/motion")).read().strip() != "off"
+    except OSError:
+        return True
+
+
+def EASE(t):
+    return 1 - (1 - t) ** 4      # close to the Fluent decelerate curve cubic-bezier(0,0,0,1)
+
+
+class Settings(Gtk.Window):
+    PAGES = [("system", "System", "computer-symbolic"), ("network", "Network & internet", "network-wireless-symbolic"),
+             ("bluetooth", "Bluetooth & devices", "bluetooth-symbolic"), ("personal", "Personalization", "applications-graphics-symbolic"),
+             ("apps", "Apps", "view-app-grid-symbolic"), ("accounts", "Accounts", "avatar-default-symbolic"),
+             ("time", "Time & language", "preferences-system-time-symbolic"), ("winapps", "Windows apps", "applications-games-symbolic"),
+             ("access", "Accessibility", "preferences-desktop-accessibility-symbolic"),
+             ("update", "Update", "software-update-available-symbolic"), ("about", "About", "help-about-symbolic")]
+
+    def __init__(self, start):
+        super().__init__(title="Settings")
+        self.get_style_context().add_class("ws")
+        self.set_default_size(1040, 700); self.set_icon_name("preferences-system"); self.set_position(Gtk.WindowPosition.CENTER)
+        if not shutil.which("blueman-manager"):
+            self.PAGES = [p for p in self.PAGES if p[0] != "bluetooth"]
+        root = Gtk.Box(); self.add(root)
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10); side.get_style_context().add_class("side")
+        side.set_size_request(290, -1); root.pack_start(side, False, False, 0)
+        u = Gtk.Box(spacing=12, margin_top=10, margin_bottom=6)
+        av = avatar_image(56); u.pack_start(av, False, False, 0)
+        uv = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        uv.pack_start(lbl(FULLNAME, "uname"), False, False, 0); uv.pack_start(lbl("Local account", "sub"), False, False, 0)
+        u.pack_start(uv, False, False, 0); side.pack_start(u, False, False, 0)
+        self.search = Gtk.SearchEntry(placeholder_text="Find a setting"); self.search.get_style_context().add_class("search")
+        self.search.connect("activate", self.on_search); side.pack_start(self.search, False, False, 0)
+        self.nav = Gtk.ListBox(); self.nav.get_style_context().add_class("nav")
+        for pid, name, icon in self.PAGES:
+            row = Gtk.ListBoxRow(); row.pid = pid; h = Gtk.Box(spacing=12)
+            h.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU), False, False, 0); h.pack_start(lbl(name), True, True, 0)
+            row.add(h); self.nav.add(row)
+        self.nav.connect("row-selected", self.on_nav); side.pack_start(self.nav, True, True, 0)
+        sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); sw.get_style_context().add_class("content")
+        root.pack_start(sw, True, True, 0)
+        self.page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=28, margin_end=36, margin_top=22, margin_bottom=28)
+        sw.add(self.page); self.sw = sw
+        self.connect("destroy", Gtk.main_quit)
+        self.show_all()
+        ids = [p[0] for p in self.PAGES]
+        self.nav.select_row(self.nav.get_row_at_index(ids.index(start) if start in ids else 0))
+
+    def on_search(self, e):
+        q = e.get_text().lower()
+        keys = {"wifi": "network", "wi-fi": "network", "internet": "network", "theme": "personal", "dark": "personal", "wallpaper": "personal",
+                "background": "personal", "accent": "personal", "taskbar": "personal", "sound": "system", "volume": "system",
+                "display": "system", "night": "system", "storage": "system", "about": "system", "password": "accounts", "user": "accounts",
+                "time": "time", "clock": "time", "keyboard": "time", "language": "time", "wine": "winapps", "update": "update", "apps": "apps",
+                "default": "apps", "bluetooth": "bluetooth", "notification": "system", "animation": "access",
+                "effects": "access", "focus": "access", "accessibility": "access", "version": "about", "everest": "about"}
+        for k, v in keys.items():
+            if k in q:
+                for i, p in enumerate(self.PAGES):
+                    if p[0] == v: self.nav.select_row(self.nav.get_row_at_index(i)); return
+
+    def on_nav(self, lb, row):
+        if not row: return
+        for c in self.page.get_children(): self.page.destroy() if False else c.destroy()
+        name = [p[1] for p in self.PAGES if p[0] == row.pid][0]
+        self.page.pack_start(lbl(name, "title"), False, False, 10)
+        getattr(self, "page_" + row.pid)()
+        self.page.show_all(); self.sw.get_vadjustment().set_value(0)
+        self.page_motion()
+
+    def page_motion(self):
+        """Win11 Settings page entrance: content rises 28 px and fades in, 333 ms cubic-bezier(0,0,0,1)."""
+        if not motion_on(): self.page.set_opacity(1); return
+        import time as _t
+        t0 = _t.monotonic(); self.page.set_opacity(0)
+        def step():
+            p = min(1.0, (_t.monotonic() - t0) / 0.333); e = EASE(p)
+            self.page.set_opacity(min(1.0, p / 0.25)); self.page.set_margin_top(22 + int((1 - e) * 28))
+            return p < 1.0
+        GLib.timeout_add(16, step)
+
+    def add(self, w, top=0):
+        if isinstance(self, Gtk.Window) and not hasattr(self, "page"):
+            return Gtk.Window.add(self, w)
+        self.page.pack_start(w, False, False, top)
+
+    def hdr(self, t):
+        self.page.pack_start(lbl(t, "hdr2"), False, False, 4)
+
+    # ---------- System
+    def page_system(self):
+        # display
+        outs = re.findall(r"^(\S+) connected(?: primary)? (\d+x\d+)?", sh(["xrandr", "--query"]), re.M)
+        if outs:
+            out, cur = outs[0]
+            modes = []
+            q = sh(["xrandr", "--query"]); blk = q.split(out + " connected", 1)[1].split("\n")[1:]
+            for l in blk:
+                m = re.match(r"\s+(\d+x\d+)", l)
+                if not m: break
+                if m.group(1) not in modes: modes.append(m.group(1))
+            cb = Gtk.ComboBoxText()
+            for m in modes[:14]: cb.append(m, m)
+            cb.set_active_id(cur or (modes[0] if modes else None))
+            cb.connect("changed", lambda c: launch(["xrandr", "--output", out, "--mode", c.get_active_id()]))
+            self.add(card("video-display-symbolic", "Display", f"{out} - resolution", cb))
+        # sound
+        v = sh(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
+        try:
+            vol = round(float(v.split()[1]) ** (1 / 3) * 100)
+        except (IndexError, ValueError):
+            vol = None
+        sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1); sc.set_size_request(220, -1); sc.set_draw_value(False)
+        if vol is None:
+            sc.set_sensitive(False); sub = "No output device found"
+        else:
+            sc.set_value(vol); sub = "Volume" + (" (muted)" if "MUTED" in v else "")
+            sc.connect("value-changed", lambda s: (launch(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{(s.get_value() / 100) ** 3:.3f}"]),
+                                                   launch(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"])))
+        self.add(card("audio-volume-high-symbolic", "Sound", sub, sc))
+        dnd = xq("xfce4-notifyd", "/do-not-disturb") == "true"
+        self.add(card("notifications-symbolic", "Notifications", "Do not disturb silences pop-ups",
+                      switch(dnd, lambda a: xq("xfce4-notifyd", "/do-not-disturb", "bool", "true" if a else "false"))))
+        nl = os.path.exists(os.path.expanduser("~/.config/wonda-nightlight"))
+        self.add(card("night-light-symbolic", "Night light", "Warmer colours in the evening",
+                      switch(nl, lambda a: launch(["/usr/local/bin/wonda-nightlight", "on" if a else "off"]))))
+        du = shutil.disk_usage("/")
+        pb = Gtk.ProgressBar(fraction=du.used / du.total); pb.set_size_request(160, -1)
+        st = card("drive-harddisk-symbolic", "Storage", f"{du.used / 2**30:.1f} GB used of {du.total / 2**30:.1f} GB",
+                  button("Clean up", lambda: launch(["/usr/local/bin/wonda-clean"])))
+        st.box.pack_end(pb, False, False, 8); self.add(st)
+        self.add(card("help-about-symbolic", "About", "Device specifications, WondaOS Everest",
+                      on_click=lambda: self.goto("about")))
+
+    def goto(self, pid):
+        for i, p in enumerate(self.PAGES):
+            if p[0] == pid: self.nav.select_row(self.nav.get_row_at_index(i)); return
+
+    # ---------- About (slick: big flat logo + "WondaOS Everest")
+    def page_about(self):
+        os_rel = dict(l.split("=", 1) for l in open("/etc/os-release").read().splitlines() if "=" in l)
+        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6); hero.get_style_context().add_class("hero")
+        logo = "/usr/share/icons/hicolor/256x256/apps/wonda.png"
+        if os.path.exists(logo):
+            hero.pack_start(Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_size(logo, 112, 112)), False, False, 10)
+        name = os_rel.get("NAME", "WondaOS").strip('"'); ver = os_rel.get("VERSION", "Everest").strip('"')
+        t = Gtk.Label(); t.set_markup(f'<span font="Selawik Light 30">{name} </span><span font="Selawik Semibold 30">{ver}</span>')
+        hero.pack_start(t, False, False, 0)
+        hero.pack_start(lbl("Free and open source. No ads, no tips, no telemetry.", "sub"), False, False, 0)
+        self.add(hero)
+        cpu = next((l.split(":", 1)[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), platform.machine())
+        mem = int(open("/proc/meminfo").readline().split()[1]) / 2**20
+        virt = sh(["systemd-detect-virt"]) or "none"
+        self.hdr("Device specifications")
+        for icon, k, v in (("computer-symbolic", "Device name", socket.gethostname()), ("cpu-symbolic", "Processor", cpu),
+                           ("memory-symbolic", "Installed RAM", f"{mem:.1f} GB"),
+                           ("system-run-symbolic", "System type", f"64-bit operating system, {platform.machine()}"),
+                           ("video-display-symbolic", "Virtual machine", virt if virt != "none" else "No, real hardware")):
+            self.add(card(icon, k, v))
+        self.hdr("WondaOS specifications")
+        for icon, k, v in (("dialog-information-symbolic", "Edition", f"{name} {ver}"),
+                           ("emblem-system-symbolic", "Open-source base", f"Debian 13 'trixie', Linux {platform.release()}"),
+                           ("preferences-desktop-symbolic", "Desktop", "Wonda shell")):
+            self.add(card(icon, k, v))
+
+    # ---------- Accessibility
+    def page_access(self):
+        self.hdr("Visual effects")
+        self.add(card("preferences-desktop-effects-symbolic", "Animation effects",
+                      "Window, menu and flyout animations (window animations need 1 GB of RAM or more)",
+                      switch(motion_on(), self.set_motion)))
+        tr = not os.path.exists(os.path.join(os.path.expanduser("~/.config/wonda"), "transparency-off"))
+        self.add(card("view-reveal-symbolic", "Transparency effects", "See-through taskbar and flyouts", switch(tr, self.set_transparency)))
+        self.hdr("Focus")
+        f = os.path.exists(os.path.expanduser("~/.config/wonda/focus"))
+        self.add(card("wonda-focus", "Wonda Focus", "Pause notifications and sounds (timed sessions from Widgets, Super+W)",
+                      switch(f, lambda a: launch(["/usr/local/bin/wonda-focus", "on" if a else "off"]))))
+
+    def set_motion(self, on):
+        d = os.path.expanduser("~/.config/wonda"); os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "motion"), "w").write("on\n" if on else "off\n")
+        launch(["/usr/local/bin/wonda-compositor", "restart"])
+
+    def set_transparency(self, on):
+        d = os.path.expanduser("~/.config/wonda"); os.makedirs(d, exist_ok=True); f = os.path.join(d, "transparency-off")
+        if on:
+            if os.path.exists(f): os.remove(f)
+        else: open(f, "w").close()
+        launch(["/usr/local/bin/wonda-theme", "login"])
+
+    # ---------- Network
+    def page_network(self):
+        radio = sh(["nmcli", "-t", "radio", "wifi"]) == "enabled"
+        self.add(card("network-wireless-symbolic", "Wi-Fi", "Connect to wireless networks",
+                      switch(radio, lambda a: bg(["nmcli", "radio", "wifi", "on" if a else "off"], lambda *_: self.refresh_nets()))))
+        dev = sh(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"])
+        for l in dev.splitlines():
+            p = l.split(":")
+            if len(p) >= 4 and p[1] == "ethernet":
+                self.add(card("network-wired-symbolic", "Ethernet", f"{p[0]} - " + ("Connected" if p[2] == "connected" else p[2].capitalize())))
+        self.hdr("Available networks")
+        self.netbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4); self.add(self.netbox)
+        self.refresh_nets()
+        self.hdr("More")
+        self.add(card("preferences-system-network-symbolic", "Advanced network settings", "VPN, proxy, IP settings",
+                      on_click=lambda: launch(["nm-connection-editor"])))
+
+    def refresh_nets(self):
+        for c in self.netbox.get_children(): c.destroy()
+        self.netbox.pack_start(lbl("Looking for networks\u2026", "sub"), False, False, 4); self.netbox.show_all()
+        bg(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "auto"], self.fill_nets)
+
+    def fill_nets(self, rc, out):
+        if not hasattr(self, "netbox") or self.netbox.get_parent() is None: return False
+        for c in self.netbox.get_children(): c.destroy()
+        seen = []
+        for line in out.splitlines():
+            p = [x.replace("\x00", ":") for x in line.replace("\\:", "\x00").split(":")]
+            if len(p) < 4 or not p[1] or p[1] in seen: continue
+            seen.append(p[1]); s = int(p[2] or 0)
+            ic = "network-wireless-signal-" + ("excellent" if s > 75 else "good" if s > 50 else "ok" if s > 25 else "weak") + "-symbolic"
+            secure = p[3] not in ("", "--")
+            if p[0] == "*":
+                w = button("Disconnect", lambda ssid=p[1]: bg(["nmcli", "connection", "down", "id", ssid], lambda *_: self.refresh_nets()))
+            else:
+                w = button("Connect", lambda ssid=p[1], sec=secure: self.connect_net(ssid, sec), accent=True)
+            self.netbox.pack_start(card(ic, p[1], ("Connected, " if p[0] == "*" else "") + ("Secured" if secure else "Open"), w), False, False, 0)
+        if not seen:
+            self.netbox.pack_start(lbl("No Wi-Fi networks found. Is Wi-Fi on, and does this computer have a Wi-Fi adapter?", "sub", wrap=True), False, False, 4)
+        self.netbox.show_all(); return False
+
+    def connect_net(self, ssid, secure):
+        known = ssid in sh(["nmcli", "-t", "-f", "NAME", "connection", "show"]).splitlines()
+        pw = None
+        if secure and not known:
+            d = Gtk.Dialog(title=f"Connect to {ssid}", transient_for=self, modal=True)
+            d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Connect", Gtk.ResponseType.OK)
+            e = Gtk.Entry(visibility=False, placeholder_text="Network security key", activates_default=True, margin=14)
+            d.set_default_response(Gtk.ResponseType.OK); d.get_content_area().add(e); d.show_all()
+            ok = d.run() == Gtk.ResponseType.OK; pw = e.get_text(); d.destroy()
+            if not ok: return
+        bg(["nmcli", "device", "wifi", "connect", ssid] + (["password", pw] if pw else []), lambda rc, out: (self.refresh_nets(), False)[1])
+
+    # ---------- Bluetooth
+    def page_bluetooth(self):
+        self.add(card("bluetooth-symbolic", "Bluetooth devices", "Pair headphones, mice and keyboards", on_click=lambda: launch(["blueman-manager"])))
+
+    # ---------- Personalization
+    def page_personal(self):
+        self.mode_cards()
+        self.hdr("Accent colour")
+        sw = Gtk.FlowBox(max_children_per_line=8, selection_mode=Gtk.SelectionMode.NONE); sw.get_style_context().add_class("card")
+        cur = WS.accent() if WS else "#0067C0"
+        for name, col in (WS.ACCENTS if WS else [("Blue", "#0067C0")]):
+            b = Gtk.Button(); b.get_style_context().add_class("swatch"); b.set_tooltip_text(name)
+            if col.lower() == cur.lower(): b.get_style_context().add_class("sel")
+            p = Gtk.CssProvider(); p.load_from_data(f"button {{ background: {col}; }}".encode())
+            b.get_style_context().add_provider(p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+            b.connect("clicked", lambda _b, c=col: (WS.save("accent", c), self.restyle(), self.reselect("personal")))
+            sw.add(b)
+        self.add(sw)
+        self.page.pack_start(lbl("The accent colour is used by Wonda Start, quick settings and Settings.", "sub"), False, False, 0)
+        self.hdr("Background")
+        fb = Gtk.FlowBox(max_children_per_line=4, selection_mode=Gtk.SelectionMode.NONE, column_spacing=6, row_spacing=6)
+        fb.get_style_context().add_class("card")
+        pics = sorted(set(glob.glob("/usr/share/backgrounds/wonda/*.jpg") + glob.glob("/usr/share/backgrounds/*/*.jpg")
+                          + glob.glob("/usr/share/backgrounds/*/*.png") + glob.glob(os.path.expanduser("~/Pictures/*.jpg"))))
+        seen = set(); uniq = []
+        for x in pics:
+            rp = os.path.realpath(x)
+            if os.path.isfile(x) and rp not in seen and "lock-blur" not in x: seen.add(rp); uniq.append(x)
+        # Wonda Bloom pair first, then the Everest collection, then everything else
+        uniq.sort(key=lambda x: (0 if "wonda-bloom" in x else 1 if "/backgrounds/wonda/" in x else 2, x))
+        for p in uniq[:16]:
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(p, 160, 100, False)
+            except GLib.Error:
+                continue
+            b = Gtk.Button(); b.get_style_context().add_class("wp"); b.add(Gtk.Image.new_from_pixbuf(pb)); b.set_tooltip_text(os.path.basename(p))
+            b.connect("clicked", lambda _b, f=p: self.set_wallpaper(f)); fb.add(b)
+        self.add(fb)
+        self.add(card("folder-pictures-symbolic", "Choose a photo", "Use any picture as your background", on_click=self.pick_wallpaper))
+        self.hdr("Taskbar")
+        left = xq("xfce4-panel", "/plugins/plugin-1/expand") == "false"
+        tb = Gtk.ComboBoxText(); tb.append("center", "Center"); tb.append("left", "Left"); tb.set_active_id("left" if left else "center")
+        tb.connect("changed", lambda c: xq("xfce4-panel", "/plugins/plugin-1/expand", "bool", "false" if c.get_active_id() == "left" else "true"))
+        self.add(card("view-continuous-symbolic", "Taskbar alignment", "Where the start button and apps sit", tb))
+
+    # ---------- Colours: Light / Dark / Automatic (wonda-theme; choice in ~/.config/wonda/theme)
+    def mode_cards(self):
+        cfg = os.path.expanduser("~/.config/wonda")
+        try:
+            cur = open(os.path.join(cfg, "theme")).read().strip()
+        except OSError:
+            cur = "light"
+        if cur not in ("light", "dark", "auto"): cur = "light"
+        self.hdr("Colours")
+        self.page.pack_start(lbl("Choose your mode: it changes apps, the taskbar, Start, notifications and the desktop background.", "sub"), False, False, 2)
+        row = Gtk.Box(spacing=10, homogeneous=True, margin_top=4)
+        group = None
+        for mid, name in (("light", "Light"), ("dark", "Dark"), ("auto", "Automatic")):
+            ev = Gtk.EventBox(); v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8); ev.add(v)
+            v.get_style_context().add_class("modecard")
+            if mid == cur: v.get_style_context().add_class("sel")
+            da = Gtk.DrawingArea(); da.set_size_request(196, 112); da.connect("draw", self.draw_mode_preview, mid); v.pack_start(da, False, False, 0)
+            h = Gtk.Box(spacing=6, margin_start=4)
+            rb = Gtk.RadioButton.new_from_widget(group); group = group or rb
+            rb.set_active(mid == cur); h.pack_start(rb, False, False, 0); h.pack_start(lbl(name, "modename"), False, False, 0)
+            v.pack_start(h, False, False, 0)
+            rb.connect("toggled", lambda b, m=mid: b.get_active() and self.set_mode(m))
+            ev.connect("button-release-event", lambda _w, _e, b=rb: (b.set_active(True), False)[1])
+            row.pack_start(ev, True, True, 0)
+        self.add(row)
+        info = "Automatic switches to dark at sunset and back to light at sunrise."
+        try:
+            sys.path.insert(0, "/usr/local/lib/wonda"); import wondasun
+            _z, city, _la, _lo = wondasun.location(); r, st = wondasun.sun_times()
+            if hasattr(r, "strftime"):
+                info = f"Automatic: dark from sunset ({st.strftime('%H:%M')}) to sunrise ({r.strftime('%H:%M')}) for {city}, from your time zone."
+        except Exception:
+            pass
+        self.page.pack_start(lbl(info, "sub", wrap=True), False, False, 2)
+
+    _wp_cache = {}
+
+    def _wp(self, mode, w, h):
+        k = (mode, w, h)
+        if k not in self._wp_cache:
+            f = f"/usr/share/backgrounds/wonda/wonda-bloom-{mode}.jpg"
+            try:
+                self._wp_cache[k] = GdkPixbuf.Pixbuf.new_from_file_at_scale(f, w, h, False)
+            except GLib.Error:
+                self._wp_cache[k] = None
+        return self._wp_cache[k]
+
+    def draw_mode_preview(self, da, cr, mid):
+        import math
+        w, h = da.get_allocated_width(), da.get_allocated_height()
+        def rr(x, y, ww, hh, r):
+            cr.new_sub_path(); cr.arc(x + ww - r, y + r, r, -math.pi / 2, 0); cr.arc(x + ww - r, y + hh - r, r, 0, math.pi / 2)
+            cr.arc(x + r, y + hh - r, r, math.pi / 2, math.pi); cr.arc(x + r, y + r, r, math.pi, 1.5 * math.pi); cr.close_path()
+        def scene(mode):
+            dark = mode == "dark"
+            pb = self._wp(mode, w, h)
+            if pb: Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0); cr.paint()
+            else: cr.set_source_rgb(*((0.08, 0.09, 0.14) if dark else (0.78, 0.86, 0.95))); cr.paint()
+            # mini window
+            rr(w * 0.10, h * 0.14, w * 0.52, h * 0.56, 5)
+            cr.set_source_rgba(*((0.17, 0.17, 0.19, 0.97) if dark else (1, 1, 1, 0.97))); cr.fill()
+            cr.set_source_rgba(*((1, 1, 1, 0.22) if dark else (0, 0, 0, 0.14)))
+            for i, ww in enumerate((0.30, 0.38, 0.24)):
+                rr(w * 0.15, h * (0.30 + i * 0.11), w * ww, h * 0.05, 2); cr.fill()
+            acc = Gdk.RGBA(); acc.parse(WS.accent() if WS else "#0067C0")
+            cr.set_source_rgba(acc.red, acc.green, acc.blue, 1); rr(w * 0.15, h * 0.58, w * 0.12, h * 0.06, 2); cr.fill()
+            # mini taskbar
+            cr.rectangle(0, h - h * 0.14, w, h * 0.14)
+            cr.set_source_rgba(*((0.125, 0.125, 0.137, 0.92) if dark else (0.953, 0.957, 0.973, 0.92))); cr.fill()
+            cr.set_source_rgba(*((1, 1, 1, 0.75) if dark else (0.1, 0.1, 0.1, 0.65)))
+            for i in range(-2, 3):
+                rr(w / 2 + i * 13 - 4, h - h * 0.10, 8, 8, 2); cr.fill()
+        cr.save(); rr(0, 0, w, h, 6); cr.clip()
+        if mid == "auto":
+            scene("light")
+            cr.save(); cr.move_to(w * 0.62, 0); cr.line_to(w, 0); cr.line_to(w, h); cr.line_to(w * 0.38, h); cr.close_path(); cr.clip()
+            scene("dark"); cr.restore()
+        else:
+            scene(mid)
+        cr.restore()
+        return False
+
+    def set_mode(self, mode):
+        bg(["/usr/local/bin/wonda-theme", mode], lambda rc, out: (self.restyle(), self.reselect("personal"), False)[2])
+
+    def set_wallpaper(self, f):
+        # the Wonda Bloom pair follows light/dark mode; any other picture is the user's own and stays put
+        marker = os.path.expanduser("~/.config/wonda/wallpaper")
+        if os.path.basename(f) in ("wonda-bloom-light.jpg", "wonda-bloom-dark.jpg"):
+            try: os.remove(marker)
+            except OSError: pass
+        else:
+            os.makedirs(os.path.dirname(marker), exist_ok=True); open(marker, "w").write(f + "\n")
+        for p in sh(["xfconf-query", "-c", "xfce4-desktop", "-l"]).splitlines():
+            if p.endswith("/last-image"): xq("xfce4-desktop", p, "string", f)
+
+    def pick_wallpaper(self):
+        d = Gtk.FileChooserDialog(title="Choose a background", transient_for=self, action=Gtk.FileChooserAction.OPEN)
+        d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Choose picture", Gtk.ResponseType.OK)
+        f = Gtk.FileFilter(); f.set_name("Pictures"); f.add_mime_type("image/*"); d.add_filter(f)
+        d.set_current_folder(os.path.expanduser("~/Pictures") if os.path.isdir(os.path.expanduser("~/Pictures")) else os.path.expanduser("~"))
+        if d.run() == Gtk.ResponseType.OK: self.set_wallpaper(d.get_filename())
+        d.destroy()
+
+    def restyle(self):
+        apply_css(); return False
+
+    def reselect(self, pid):
+        r = self.nav.get_selected_row(); self.on_nav(self.nav, r)
+
+    # ---------- Apps
+    def page_apps(self):
+        self.hdr("Default apps")
+        apps = Gio.AppInfo.get_all_for_type("x-scheme-handler/https")
+        cb = Gtk.ComboBoxText()
+        for a in apps: cb.append(a.get_id(), a.get_display_name())
+        d = Gio.AppInfo.get_default_for_type("x-scheme-handler/https", False)
+        if d: cb.set_active_id(d.get_id())
+        cb.connect("changed", lambda c: launch(["xdg-settings", "set", "default-web-browser", c.get_active_id()]))
+        self.add(card("web-browser-symbolic", "Web browser", "Opens links", cb))
+        self.add(card("application-x-ms-dos-executable", "Windows programs (.exe)", "Opened with Wine"))
+        self.add(card("preferences-desktop-default-applications-symbolic", "All default apps", "File types and protocols",
+                      on_click=lambda: launch(["xfce4-mime-settings"])))
+        self.hdr("Installed apps")
+        e = Gtk.SearchEntry(placeholder_text="Search apps"); e.get_style_context().add_class("search"); self.add(e)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4); self.add(box)
+        rows = []
+        for a in sorted([a for a in Gio.AppInfo.get_all() if a.should_show()], key=lambda a: a.get_display_name().lower()):
+            r = card(None, a.get_display_name(), a.get_description() or "")
+            im = Gtk.Image.new_from_gicon(a.get_icon() or Gio.ThemedIcon.new("application-x-executable"), Gtk.IconSize.LARGE_TOOLBAR)
+            r.box.pack_start(im, False, False, 0); r.box.reorder_child(im, 0)
+            rows.append((a.get_display_name().lower(), r)); box.pack_start(r, False, False, 0)
+        e.connect("search-changed", lambda w: [r.set_visible(w.get_text().lower() in n) for n, r in rows])
+
+    # ---------- Accounts
+    def page_accounts(self):
+        acc = card(None, FULLNAME, f"{USER.pw_name} - administrator" if "sudo" in sh(["id", "-nG"]).split() else USER.pw_name)
+        big = avatar_image(72); big.set_margin_end(6); acc.get_child().pack_start(big, False, False, 0); acc.get_child().reorder_child(big, 0)
+        self.add(acc)
+        self.hdr("Sign-in options")
+        self.add(card("dialog-password-symbolic", "Password", "Change the password you use to sign in", button("Change", self.change_pw)))
+        self.add(card("document-edit-symbolic", "Your name", "Shown on the start menu and sign-in screen", button("Change", self.change_name)))
+        auto = any("autologin-user=" + USER.pw_name in open(f).read() for f in glob.glob("/etc/lightdm/lightdm.conf.d/*.conf") + ["/etc/lightdm/lightdm.conf"] if os.path.exists(f))
+        self.add(card("system-lock-screen-symbolic", "Sign in automatically", "Skip the sign-in screen when the computer starts",
+                      switch(auto, self.set_autologin)))
+
+    def ask(self, title, fields):
+        d = Gtk.Dialog(title=title, transient_for=self, modal=True)
+        d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "OK", Gtk.ResponseType.OK); d.set_default_response(Gtk.ResponseType.OK)
+        box = d.get_content_area(); box.set_spacing(8); box.set_margin_start(16); box.set_margin_end(16); box.set_margin_top(12)
+        es = []
+        for ph, secret in fields:
+            e = Gtk.Entry(placeholder_text=ph, visibility=not secret, activates_default=True); box.add(e); es.append(e)
+        d.show_all(); ok = d.run() == Gtk.ResponseType.OK; vals = [e.get_text() for e in es]; d.destroy()
+        return vals if ok else None
+
+    def info(self, text):
+        m = Gtk.MessageDialog(transient_for=self, modal=True, buttons=Gtk.ButtonsType.OK, text=text); m.run(); m.destroy(); return False
+
+    def change_pw(self):
+        v = self.ask("Change password", [("New password", True), ("Confirm password", True)])
+        if not v: return
+        if v[0] != v[1] or not v[0]:
+            self.info("The passwords don't match."); return
+        bg(root_cmd(["/usr/sbin/chpasswd"]), lambda rc, out: self.info("Password changed." if rc == 0 else "Couldn't change the password."),
+           inp=f"{USER.pw_name}:{v[0]}\n")
+
+    def change_name(self):
+        v = self.ask("Your name", [(FULLNAME, False)])
+        if v and v[0].strip():
+            bg(root_cmd(["/usr/bin/chfn", "-f", v[0].strip(), USER.pw_name]), lambda rc, out: self.info("Name changed. It shows after you sign in again." if rc == 0 else "Couldn't change the name."))
+
+    def set_autologin(self, on):
+        conf = "/etc/lightdm/lightdm.conf.d/60-wonda-autologin.conf"
+        txt = f"[Seat:*]\\nautologin-user={USER.pw_name}\\n" if on else "[Seat:*]\\n#autologin-user=\\n"
+        bg(root_cmd(["sh", "-c", f"printf '{txt}' > {conf}"]))
+
+    # ---------- Time & language
+    def page_time(self):
+        self.clock = lbl("", "big"); self.add(self.clock); self.tick(); GLib.timeout_add_seconds(1, self.tick)
+        tz = sh(["timedatectl", "show", "-p", "Timezone", "--value"])
+        if not tz:
+            tz = open("/etc/timezone").read().strip() if os.path.exists("/etc/timezone") else "UTC"
+        cb = Gtk.ComboBoxText.new_with_entry(); cb.set_size_request(260, -1)
+        for z in sh(["timedatectl", "list-timezones"]).splitlines(): cb.append(z, z)
+        cb.set_active_id(tz); cb.get_child().set_text(tz)
+        cb.connect("changed", lambda c: c.get_active_id() and bg(root_cmd(["timedatectl", "set-timezone", c.get_active_id()])))
+        self.add(card("preferences-system-time-symbolic", "Time zone", None, cb))
+        ntp = sh(["timedatectl", "show", "-p", "NTP", "--value"]) == "yes"
+        self.add(card("emblem-synchronizing-symbolic", "Set time automatically", "Uses internet time servers",
+                      switch(ntp, lambda a: bg(root_cmd(["timedatectl", "set-ntp", "true" if a else "false"])))))
+        self.hdr("Language & keyboard")
+        lang = os.environ.get("LANG", "en_US.UTF-8")
+        self.add(card("preferences-desktop-locale-symbolic", "Language", lang.split(".")[0].replace("_", " (") + ")"))
+        lay = Gtk.ComboBoxText()
+        for k, n in (("us", "English (US)"), ("gb", "English (UK)"), ("de", "German"), ("fr", "French"), ("es", "Spanish"), ("it", "Italian"),
+                     ("ir", "Persian"), ("ara", "Arabic"), ("tr", "Turkish"), ("ru", "Russian"), ("pt", "Portuguese"), ("nl", "Dutch")):
+            lay.append(k, n)
+        cur = (re.search(r"layout:\s+(\S+)", sh(["setxkbmap", "-query"])) or [None, "us"])[1].split(",")[0]
+        lay.set_active_id(cur)
+        lay.connect("changed", lambda c: (launch(["setxkbmap", c.get_active_id()]),
+                                          xq("keyboard-layout", "/Default/XkbDisable", "bool", "false"),
+                                          xq("keyboard-layout", "/Default/XkbLayout", "string", c.get_active_id())))
+        self.add(card("input-keyboard-symbolic", "Keyboard layout", None, lay))
+
+    def tick(self):
+        if self.clock.get_parent() is None: return False
+        self.clock.set_text(GLib.DateTime.new_now_local().format("%H:%M:%S   %A, %d %B %Y")); return True
+
+    # ---------- Windows apps
+    def page_winapps(self):
+        self.page.pack_start(lbl("WondaOS runs many Windows programs with Wine. Double-click an .exe file to start it.", "sub", wrap=True), False, False, 4)
+        self.add(card("wonda-wineplus", "Wine+ Game Setup", "Install a Windows app or game, with DXVK for better graphics",
+                      on_click=lambda: launch(["/usr/local/bin/wineplus"])))
+        self.add(card("wine", "Wine configuration", "Windows version, drives, audio", on_click=lambda: launch(["winecfg"])))
+        v = sh(["wine", "--version"], 20)
+        self.add(card("dialog-information-symbolic", "Wine version", v or "Wine is not installed"))
+
+    # ---------- Update
+    def page_update(self):
+        top = Gtk.Box(spacing=16); top.get_style_context().add_class("card")
+        top.pack_start(Gtk.Image.new_from_icon_name("software-update-available-symbolic", Gtk.IconSize.DIALOG), False, False, 0)
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, spacing=2)
+        self.ustat = lbl("Check for the latest security fixes and app updates", "big"); self.ustat.set_line_wrap(True)
+        self.usub = lbl("Updates come from Debian 13 (trixie).", "sub")
+        v.pack_start(self.ustat, False, False, 0); v.pack_start(self.usub, False, False, 0); top.pack_start(v, True, True, 0)
+        self.ubtn = button("Check for updates", self.check_updates, accent=True); self.ubtn.set_valign(Gtk.Align.CENTER)
+        top.pack_end(self.ubtn, False, False, 0); self.add(top)
+        self.uprog = Gtk.ProgressBar(); self.uprog.set_no_show_all(True); self.add(self.uprog, 6)
+        tv = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR); self.ubuf = tv.get_buffer()
+        sw = Gtk.ScrolledWindow(); sw.set_size_request(-1, 260); sw.add(tv); sw.get_style_context().add_class("card"); self.add(sw, 6)
+        self.utv = tv
+
+    def run_stream(self, cmd, done):
+        self.ubtn.set_sensitive(False); self.uprog.show(); self.uprog.set_fraction(0)
+        def reader():
+            try:
+                p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+            except OSError as e:
+                GLib.idle_add(done, 1, str(e)); return
+            out = []
+            for line in p.stdout:
+                out.append(line)
+                m = re.match(r"(?:dlstatus|pmstatus):[^:]*:([\d.]+):(.*)", line)
+                GLib.idle_add(self.on_line, line, float(m.group(1)) if m else None)
+            p.wait(); GLib.idle_add(done, p.returncode, "".join(out))
+        threading.Thread(target=reader, daemon=True).start()
+
+    def on_line(self, line, pct):
+        if pct is not None:
+            self.uprog.set_fraction(pct / 100); return False
+        self.ubuf.insert(self.ubuf.get_end_iter(), line)
+        self.utv.scroll_to_iter(self.ubuf.get_end_iter(), 0, False, 0, 0)
+        if pct is None: self.uprog.pulse()
+        return False
+
+    def check_updates(self):
+        self.ustat.set_text("Checking for updates\u2026")
+        self.run_stream(root_cmd(["sh", "-c", "apt-get update -o APT::Status-Fd=1 && apt list --upgradable 2>/dev/null"]), self.checked)
+
+    def checked(self, rc, out):
+        self.ubtn.set_sensitive(True); self.uprog.hide()
+        n = len([l for l in out.splitlines() if "/" in l and "[upgradable" in l])
+        if rc != 0:
+            self.ustat.set_text("Couldn't check for updates"); self.usub.set_text("Check your internet connection and try again.")
+        elif n == 0:
+            self.ustat.set_text("You're up to date"); self.usub.set_text("Last checked: " + GLib.DateTime.new_now_local().format("%H:%M"))
+        else:
+            self.ustat.set_text(f"{n} updates available"); self.usub.set_text("Install them now; you can keep working meanwhile.")
+            self.ubtn.set_label("Install all"); self.ubtn.disconnect_by_func(self.ubtn.get_data("cb")) if False else None
+            self.ubtn.destroy(); b = button("Install all", self.install_updates, accent=True); b.set_valign(Gtk.Align.CENTER)
+            self.ustat.get_parent().get_parent().pack_end(b, False, False, 0); b.show(); self.ubtn = b
+        return False
+
+    def install_updates(self):
+        self.ustat.set_text("Installing updates\u2026")
+        self.run_stream(root_cmd(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", "-o", "APT::Status-Fd=1",
+                                  "-o", "Dpkg::Options::=--force-confold", "full-upgrade"]), self.installed)
+
+    def installed(self, rc, out):
+        self.ubtn.set_sensitive(True); self.uprog.hide()
+        self.ustat.set_text("Updates installed" if rc == 0 else "Some updates couldn't be installed")
+        self.usub.set_text("Restart if the kernel was updated." if rc == 0 else "See the details below.")
+        return False
+
+
+_provider = None
+
+
+def apply_css():
+    global _provider
+    scr = Gdk.Screen.get_default()
+    if _provider: Gtk.StyleContext.remove_provider_for_screen(scr, _provider)
+    _provider = Gtk.CssProvider(); _provider.load_from_data(WS.css(CSS) if WS else CSS)
+    Gtk.StyleContext.add_provider_for_screen(scr, _provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+
+if __name__ == "__main__":
+    apply_css()
+    _start = sys.argv[1] if len(sys.argv) > 1 else "system"
+    if _start in ("colours", "colors", "theme", "personalization"): _start = "personal"
+    if _start in ("accessibility", "effects"): _start = "access"
+    Settings(_start)
+    Gtk.main()

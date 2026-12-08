@@ -1,0 +1,15 @@
+[Unit]
+Description=WondaOS first boot: Installing WondaOS (finishing setup)
+ConditionPathExists=/var/lib/wonda/firstboot-pending
+ConditionKernelCommandLine=!boot=live
+After=local-fs.target plymouth-start.service systemd-tmpfiles-setup.service
+Before=display-manager.service plymouth-quit.service plymouth-quit-wait.service getty@tty1.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wonda-firstboot
+RemainAfterExit=yes
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

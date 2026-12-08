@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Notifications
+Comment=Notifications and calendar
+Exec=/usr/local/bin/wonda-qs --notify
+Icon=notification-symbolic
+Terminal=false
+StartupNotify=false

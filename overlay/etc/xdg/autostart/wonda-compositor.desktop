@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=WondaOS window animations
+Exec=/usr/local/bin/wonda-compositor start
+NoDisplay=true

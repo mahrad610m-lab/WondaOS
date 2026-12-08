@@ -1,0 +1,65 @@
+#!/bin/bash
+# winget for WondaOS - a winget-style front end over apt (and flatpak when it is installed). Original script.
+#   winget search <query>        winget install <name|id> [...]    winget uninstall <name|id> [...]
+#   winget upgrade [--all|<id>]  winget list [query]               winget show <id>      winget source update
+# Friendly names map to Debian packages (and the official vendor repos for Chrome / VS Code via wonda-firstnet).
+set -u
+B=$'\e[1m'; N=$'\e[0m'; A=$'\e[36m'
+declare -A MAP=( [chrome]=@chrome [google.chrome]=@chrome [googlechrome]=@chrome [firefox]=firefox-esr [mozilla.firefox]=firefox-esr
+  [vlc]=vlc [videolan.vlc]=vlc [libreoffice]="libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3"
+  [thefreedocumentfoundation.libreoffice]="libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3"
+  [steam]=@steam [valve.steam]=@steam [discord]=@discord [discord.discord]=@discord [vscode]=@vscode [code]=@vscode
+  [microsoft.visualstudiocode]=@vscode [edge]=@edge [msedge]=@edge [microsoft.edge]=@edge [powershell]=@pwsh [pwsh]=@pwsh [microsoft.powershell]=@pwsh [gimp]=gimp [gimp.gimp]=gimp [7zip]=7zip [7zip.7zip]=7zip [git]=git [git.git]=git
+  [python]=python3 [python3]=python3 [notepad++]=mousepad [obs]=obs-studio [obsproject.obsstudio]=obs-studio
+  [inkscape]=inkscape [audacity]=audacity [thunderbird]=thunderbird [qbittorrent]=qbittorrent [keepassxc]=keepassxc
+  [htop]=htop [neofetch]=fastfetch [fastfetch]=fastfetch [nodejs]=nodejs [blender]=blender [krita]=krita [kdenlive]=kdenlive )
+sudo_(){ if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+resolve(){ local k; k=$(echo "$1" | tr 'A-Z' 'a-z'); echo "${MAP[$k]:-$1}"; }
+vendor(){ # @chrome / @steam / @discord / @vscode -> first-network helper (official vendor source)
+  local a=${1#@}; sudo_ sh -c "mkdir -p /var/lib/wonda; p=\$(cat /var/lib/wonda/app-picks 2>/dev/null); echo \"\${p:+\$p,}$a\" > /var/lib/wonda/app-picks; rm -f /var/lib/wonda/done-$a"
+  sudo_ /usr/local/sbin/wonda-firstnet --force; grep "$a" /var/log/wonda-firstnet.log 2>/dev/null | tail -1; }
+cmd=${1:-help}; shift || true
+case "$cmd" in
+  search|find)
+    [ $# -ge 1 ] || { echo "usage: winget search <query>"; exit 1; }
+    printf "${B}%-34s %-38s %s${N}\n" Name Id Source; printf -- '-%.0s' {1..86}; echo
+    for k in "${!MAP[@]}"; do [[ $k == *"$(echo "$*" | tr A-Z a-z)"* ]] && printf "%-34s %-38s %s\n" "$k" "${MAP[$k]}" winget-map; done | sort -u
+    apt-cache search --names-only "$*" 2>/dev/null | head -25 | while read -r id _ desc; do printf "%-34s %-38s %s\n" "${desc:0:33}" "$id" apt; done
+    command -v flatpak >/dev/null && flatpak search "$*" 2>/dev/null | head -10 | awk -F'\t' '{printf "%-34s %-38s flatpak\n", substr($1,1,33), $3}'
+    ;;
+  install|add)
+    for x in "$@"; do [[ $x == -* ]] && continue; t=$(resolve "$x")
+      echo "${A}Installing${N} $x"
+      if [[ $t == @* ]]; then vendor "$t"
+      elif apt-cache show $t >/dev/null 2>&1; then sudo_ apt-get install -y $t
+      elif command -v flatpak >/dev/null; then flatpak install -y flathub "$x"
+      else echo "No package found matching: $x"; fi
+    done ;;
+  uninstall|remove|rm)
+    for x in "$@"; do [[ $x == -* ]] && continue; t=$(resolve "$x"); t=${t#@}
+      case $t in chrome) t=google-chrome-stable;; vscode) t=code;; edge) t=microsoft-edge-stable;; pwsh) t=powershell;; steam) t=steam-installer;; esac
+      sudo_ apt-get remove -y $t || { command -v flatpak >/dev/null && flatpak uninstall -y "$x"; }; done ;;
+  upgrade|update)
+    if [ "${1:-}" = "--all" ] || [ "${1:-}" = "-a" ]; then sudo_ apt-get update -qq && sudo_ apt-get -y full-upgrade
+      command -v flatpak >/dev/null && flatpak update -y
+    elif [ $# -ge 1 ]; then sudo_ apt-get install -y --only-upgrade $(resolve "$1")
+    else sudo_ apt-get update -qq >/dev/null 2>&1; echo "${B}Upgrades available:${N}"; apt list --upgradable 2>/dev/null | tail -n +2
+      echo; echo "Run ${A}winget upgrade --all${N} to install them."; fi ;;
+  list|ls)
+    if [ $# -ge 1 ]; then dpkg-query -W -f='${binary:Package}\t${Version}\n' | grep -i "$1" | column -t
+    else dpkg-query -W -f='${binary:Package}\t${Version}\n' | column -t | less -FX; fi ;;
+  show|info) apt-cache show "$(resolve "$1")" | head -30 ;;
+  source) sudo_ apt-get update ;;
+  --version|-v) echo "winget for WondaOS 1.0 (apt$(command -v flatpak >/dev/null && echo ' + flatpak'))" ;;
+  *) cat <<H
+${B}winget${N} for WondaOS - install and manage apps (apt + flatpak)
+
+  winget search <query>       find apps
+  winget install <app>        install, e.g. winget install vlc  |  winget install Google.Chrome
+  winget uninstall <app>      remove an app
+  winget upgrade [--all]      list or install updates
+  winget list [query]         installed apps
+  winget show <app>           details
+H
+  ;;
+esac

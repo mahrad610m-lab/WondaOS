@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=WondaOS default browser sync
+Exec=/usr/local/bin/wonda-browser-sync
+NoDisplay=true
+X-XFCE-Autostart-Override=true

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Task view
+Comment=Show open windows
+Exec=/usr/local/bin/wonda-taskview
+Icon=view-grid-symbolic
+Terminal=false
+StartupNotify=false
+NoDisplay=true

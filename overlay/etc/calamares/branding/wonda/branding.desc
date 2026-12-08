@@ -1,0 +1,41 @@
+---
+componentName:  wonda
+welcomeStyleCalamares:   false
+welcomeExpandingLogo:    true
+windowExpanding:    noexpand
+windowSize: 1000px,640px
+windowPlacement: center
+sidebar: qml
+navigation: widget
+
+strings:
+    productName:         WondaOS
+    shortProductName:    WondaOS
+    version:             Everest
+    shortVersion:        "Everest"
+    versionedName:       WondaOS Everest
+    shortVersionedName:  WondaOS Everest
+    bootloaderEntryName: WondaOS
+    productUrl:          https://www.debian.org/
+    supportUrl:          https://www.debian.org/support
+    knownIssuesUrl:      https://bugs.debian.org/
+    releaseNotesUrl:     https://www.debian.org/releases/trixie/
+
+images:
+    productLogo:         "logo.png"
+    productIcon:         "icon.png"
+    productWelcome:      "wordmark-dark.png"
+
+slideshow:               "show.qml"
+slideshowAPI:            2
+
+style:
+   SidebarBackground:        "#FFFFFF"
+   SidebarText:              "#1B1B1B"
+   SidebarTextCurrent:       "#0067C0"
+   SidebarBackgroundCurrent: "#FFFFFF"
+
+uploadServer :
+    type :    "none"
+    url :     ""
+    sizeLimit : -1

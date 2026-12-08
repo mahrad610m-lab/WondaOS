@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Wonda Start
+Comment=Start menu
+Exec=/usr/local/bin/wonda-start
+Icon=/usr/share/pixmaps/wonda-start.png
+Terminal=false
+StartupNotify=false
+NoDisplay=true

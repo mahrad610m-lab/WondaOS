@@ -1,0 +1,9 @@
+#!/bin/sh
+# Before LightDM: when booted with the "Install WondaOS" GRUB entry (wonda.install), autologin into the
+# kiosk Setup session instead of the desktop.
+F=/etc/lightdm/lightdm.conf.d/60-wonda-setup.conf
+if grep -qw wonda.install /proc/cmdline; then
+  printf '[Seat:*]\nautologin-session=wonda-setup\nuser-session=wonda-setup\n' > $F
+else
+  rm -f $F
+fi

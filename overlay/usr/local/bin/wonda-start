@@ -1,0 +1,513 @@
+#!/usr/bin/python3
+"""Wonda Start - a small Windows 11-style start menu for WondaOS (GTK3, original code).
+Started on demand by the start button / Super key (nothing stays in memory when it is closed).
+  wonda-start            toggle the menu
+  wonda-start --search   open it with the search box focused (taskbar search icon)
+  wonda-start --allapps  open it on the All apps list (used for screenshots)"""
+import os, sys, signal, getpass, pwd, subprocess
+import xml.etree.ElementTree as ET
+from urllib.parse import unquote, urlparse
+
+PIDF = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wonda-start.pid")
+# second press of the start button closes the open menu
+try:
+    old = int(open(PIDF).read())
+    if old != os.getpid() and os.path.exists(f"/proc/{old}") and "wonda-start" in open(f"/proc/{old}/cmdline").read():
+        os.kill(old, signal.SIGTERM); sys.exit(0)
+except (OSError, ValueError):
+    pass
+open(PIDF, "w").write(str(os.getpid()))
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, Gio, GLib, Pango
+sys.path.insert(0, "/usr/local/lib/wonda")
+try:
+    import wondamotion
+except Exception as _e:
+    print("no motion:", _e, file=sys.stderr); wondamotion = None
+
+ACCENT = "#0067C0"
+CSS = b"""
+* { font-family: "Selawik", "Noto Sans"; }
+window.wstart { background: transparent; }
+.panel { background: rgba(243,243,243,0.82); border: 1px solid rgba(0,0,0,0.10); border-radius: 10px; }
+.panel.solid { background: #F3F3F3; }
+entry.search { background: #FFFFFF; border: 1px solid #E0E0E0; border-bottom: 2px solid #0067C0; border-radius: 18px;
+               padding: 7px 14px; min-height: 22px; font-size: 11pt; box-shadow: none; }
+.hdr { font-weight: 600; font-size: 11pt; color: #1b1b1b; }
+button.pill { background: #FFFFFF; border: 1px solid #E5E5E5; border-radius: 6px; padding: 2px 10px;
+              font-size: 9pt; color: #1b1b1b; box-shadow: none; background-image: none; min-height: 22px; }
+button.pill:hover { background: #F9F9F9; }
+button.tile { background: transparent; border: none; border-radius: 6px; padding: 8px 2px; box-shadow: none; background-image: none; }
+button.tile:hover { background: rgba(255,255,255,0.85); }
+button.tile label { font-size: 9pt; color: #1b1b1b; }
+button.row { background: transparent; border: none; border-radius: 6px; padding: 5px 8px; box-shadow: none; background-image: none; }
+button.row:hover { background: rgba(255,255,255,0.85); }
+.sub { color: #616161; font-size: 8.5pt; }
+.letter { color: #0067C0; font-weight: 600; padding: 8px 10px 2px 10px; }
+box.bottom { background: rgba(232,232,236,0.92); border-top: 1px solid rgba(0,0,0,0.07);
+          border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
+button.flat2 { background: transparent; border: none; border-radius: 6px; padding: 6px 10px; box-shadow: none; background-image: none; }
+button.flat2:hover { background: rgba(255,255,255,0.8); }
+.uname { font-size: 9.5pt; color: #1b1b1b; }
+.empty { color: #707070; font-size: 9pt; }
+popover.folder { background: rgba(249,249,249,0.98); border: 1px solid rgba(0,0,0,0.08); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.18); }
+popover.folder .hdr { margin-left: 6px; }
+menu, .menu { font-size: 10pt; }
+scrollbar slider { min-width: 4px; border-radius: 2px; }
+.catcard { background: rgba(255,255,255,0.75); border: 1px solid rgba(0,0,0,0.06); border-radius: 8px; padding: 8px; }
+button.caticon { background: transparent; border: none; border-radius: 6px; padding: 6px; box-shadow: none; background-image: none; }
+button.caticon:hover { background: rgba(0,0,0,0.05); }
+.catname { font-size: 9pt; color: #1b1b1b; }
+scrolledwindow.page, scrolledwindow.page viewport { background: transparent; border: none; }
+list, list row, scrolledwindow viewport { background: transparent; }
+scrolledwindow undershoot, scrolledwindow overshoot { background: none; background-image: none; border: none; box-shadow: none; }
+"""
+
+DEFAULT_PINNED = ["chromium.desktop", "thunar.desktop", "org.xfce.mousepad.desktop", "xfce4-terminal.desktop",
+                  "abiword.desktop", "org.gnumeric.gnumeric.desktop", "org.xfce.ristretto.desktop", "galculator.desktop",
+                  "wonda-store.desktop", "wonda-msapps.desktop", "wineplus.desktop", "wonda-clean.desktop", "wonda-settings.desktop", "wonda-taskmgr.desktop",
+                  "install-wonda.desktop"]
+PIN_FILE = os.path.expanduser("~/.config/wonda-start/pinned")
+COLS, W, H = 6, 760, 900
+GAP, TRAVEL = 12, 110          # gap above the taskbar; distance the menu rises while it opens
+SHORT = {"wonda-store.desktop": "Store", "wonda-msapps.desktop": "Microsoft apps", "chromium.desktop": "Chromium", "google-chrome.desktop": "Chrome", "thunar.desktop": "File Explorer", "xfce4-terminal.desktop": "Terminal",
+         "org.xfce.mousepad.desktop": "Notepad", "org.xfce.ristretto.desktop": "Photos", "galculator.desktop": "Calculator",
+         "wineplus.desktop": "Wine+", "wonda-clean.desktop": "Wonda Clean",
+         "wonda-settings.desktop": "Settings", "wonda-taskmgr.desktop": "Task Manager", "install-wonda.desktop": "Install WondaOS",
+         "abiword.desktop": "AbiWord", "org.gnumeric.gnumeric.desktop": "Gnumeric"}
+
+
+def ms_enabled():
+    """Microsoft web apps are on unless the user unticked them in the first-boot app picks"""
+    try:
+        return "msweb" in open("/var/lib/wonda/app-picks").read()
+    except OSError:
+        return True
+
+
+def ms_apps():
+    return [a for a in Gio.AppInfo.get_all() if "X-Wonda-Microsoft" in (a.get_categories() or "")]
+
+
+def pinned_ids():
+    try:
+        ids = [l.strip() for l in open(PIN_FILE) if l.strip() and not l.startswith("#")]
+    except OSError:
+        ids = DEFAULT_PINNED
+    out = []
+    for i in ids:
+        if i == "wonda-msapps.desktop" and not ms_enabled():
+            continue
+        if i == "install-wonda.desktop" and not os.path.exists("/run/live/medium"):
+            continue                       # installer only in the live session
+        try:
+            a = Gio.DesktopAppInfo.new(i)
+        except TypeError:
+            a = None
+        if a: out.append(a)
+    return out
+
+
+def all_apps():
+    apps = [a for a in Gio.AppInfo.get_all() if a.should_show() and (ms_enabled() or "X-Wonda-Microsoft" not in (a.get_categories() or ""))]
+    seen, out = set(), []
+    for a in sorted(apps, key=lambda a: a.get_display_name().lower()):
+        if a.get_display_name() in seen: continue
+        seen.add(a.get_display_name()); out.append(a)
+    return out
+
+
+VIEW_FILE = os.path.expanduser("~/.config/wonda/start-view")
+VIEW_NAMES = {"category": "Category", "grid": "Grid", "list": "List"}
+CATEGORY_ORDER = ["Microsoft apps", "Productivity", "Internet", "Creativity", "Entertainment", "Games", "Utilities & Tools", "System", "Other"]
+
+
+def start_view():
+    try:
+        v = open(VIEW_FILE).read().strip()
+    except OSError:
+        v = "category"                                  # 25H2 default
+    return v if v in VIEW_NAMES else "category"
+
+
+def show_recommended():
+    try:
+        return open(os.path.expanduser("~/.config/wonda/start-recommended")).read().strip() != "off"
+    except OSError:
+        return True
+
+
+def category_of(a):
+    cats = set((a.get_categories() or "").split(";"))
+    if "X-Wonda-Microsoft" in cats: return "Microsoft apps"
+    if cats & {"Office", "WordProcessor", "Spreadsheet", "TextEditor", "Calendar", "ContactManagement"}: return "Productivity"
+    if cats & {"Network", "WebBrowser", "Email", "Chat", "InstantMessaging"}: return "Internet"
+    if cats & {"Graphics", "Photography", "2DGraphics", "RasterGraphics", "VectorGraphics"}: return "Creativity"
+    if cats & {"AudioVideo", "Audio", "Video", "Player"}: return "Entertainment"
+    if cats & {"Game"}: return "Games"
+    if cats & {"Settings", "System", "Monitor", "PackageManager", "HardwareSettings"}: return "System"
+    if cats & {"Utility", "Accessories", "FileManager", "TerminalEmulator", "Calculator", "Archiving"}: return "Utilities & Tools"
+    return "Other"
+
+
+def avatar_image(size):
+    for f in (os.path.expanduser("~/.face"), "/usr/share/wonda/avatar.svg", "/usr/share/pixmaps/wonda-avatar.png"):
+        try:
+            from gi.repository import GdkPixbuf
+            return Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(f, size, size, True))
+        except Exception:
+            continue
+    im = Gtk.Image.new_from_icon_name("avatar-default", Gtk.IconSize.DND); im.set_pixel_size(size); return im
+
+
+def recent_files(n=6):
+    p = os.path.expanduser("~/.local/share/recently-used.xbel")
+    items = []
+    try:
+        for b in ET.parse(p).getroot().iter("bookmark"):
+            u = b.get("href", "")
+            if not u.startswith("file://"): continue
+            path = unquote(urlparse(u).path)
+            if os.path.exists(path): items.append((b.get("modified") or b.get("visited") or "", path))
+    except (OSError, ET.ParseError):
+        return []
+    items.sort(reverse=True)
+    return [p for _, p in items[:n]]
+
+
+def icon_image(gicon, size):
+    img = Gtk.Image.new_from_gicon(gicon or Gio.ThemedIcon.new("application-x-executable"), Gtk.IconSize.DIALOG)
+    img.set_pixel_size(size); return img
+
+
+class Start(Gtk.Window):
+    def __init__(self, mode):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.get_style_context().add_class("wstart")
+        self.set_decorated(False); self.set_skip_taskbar_hint(True); self.set_skip_pager_hint(True)
+        self.set_keep_above(True); self.set_type_hint(Gdk.WindowTypeHint.DIALOG); self.set_resizable(False)
+        self.set_title("Wonda Start"); self.set_wmclass("wonda-start", "Wonda Start")
+        scr = self.get_screen(); vis = scr.get_rgba_visual()
+        composited = vis is not None and scr.is_composited()
+        if composited: self.set_visual(vis); self.set_app_paintable(True)
+        geo = Gdk.Display.get_default().get_primary_monitor() or Gdk.Display.get_default().get_monitor(0)
+        g = geo.get_geometry()
+        global COLS, W
+        if g.width >= 1600: COLS, W = 8, 960          # 25H2: 8 pins per row on larger screens, 6 on smaller
+        h = min(H, int((g.height - 48 - 12) * 0.92))   # 25H2 Start is tall: ~90% of the usable height
+        # window reaches down to the taskbar's top edge: the menu slides up out of it (Win11 flyout motion)
+        self.set_size_request(W, h + GAP)
+        self.move(g.x + (g.width - W) // 2, g.y + g.height - 48 - 12 - h)
+        self.menu_h = h
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); outer.get_style_context().add_class("panel")
+        try:
+            import wondamica; wondamica.attach(outer, 10)
+        except Exception as _e:
+            print("mica:", _e, file=sys.stderr)
+        if not composited: outer.get_style_context().add_class("solid")
+        outer.set_margin_bottom(GAP); outer.set_size_request(W, h)
+        self.add(outer)
+        self.motion = wondamotion.Flyout(self, travel=TRAVEL) if wondamotion else None
+        self.connect("realize", self.on_realize)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=24, margin_bottom=10)
+        outer.pack_start(body, True, True, 0)
+
+        self.search = Gtk.SearchEntry(placeholder_text="Search for apps, settings, and documents")
+        self.search.get_style_context().add_class("search")
+        self.search.connect("search-changed", self.on_search); self.search.connect("activate", self.on_search_activate)
+        body.pack_start(self.search, False, False, 0)
+
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=140)
+        body.pack_start(self.stack, True, True, 0)
+        self.stack.add_named(self.build_home(), "home")
+        self.results = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); sw.add(self.results)
+        self.stack.add_named(sw, "search")
+
+        outer.pack_end(self.build_bottom(), False, False, 0)
+        self.connect("key-press-event", self.on_key)
+        self.had_focus = False
+        self.connect("focus-in-event", lambda *_: setattr(self, "had_focus", True))
+        self.connect("focus-out-event", self.on_focus_out)
+        self.connect("destroy", Gtk.main_quit)
+        self.show_all()
+        if mode == "--allapps": GLib.idle_add(lambda: self.all_box.get_toplevel() and self.all_box.grab_focus() and False)
+        self.present(); self.search.grab_focus()
+        GLib.timeout_add(150, self.grab_kbd)
+
+    def on_realize(self, *a):
+        try:   # the transparent strip under the menu must not swallow taskbar clicks
+            import cairo
+            self.input_shape_combine_region(cairo.Region(cairo.RectangleInt(0, 0, W, self.menu_h)))
+        except Exception as e:
+            print("input shape:", e, file=sys.stderr)
+
+    def dismiss(self):
+        if getattr(self, "closing", False): return
+        self.closing = True
+        try:
+            Gdk.Display.get_default().get_default_seat().ungrab()
+        except Exception:
+            pass
+        if self.motion: self.motion.leave(self.destroy)
+        else: self.destroy()
+
+    def grab_kbd(self):
+        w = self.get_window()
+        if w:
+            w.focus(Gdk.CURRENT_TIME)
+        return False
+
+    # --- pages
+    def header(self, text, btn_text=None, cb=None):
+        b = Gtk.Box(spacing=6, margin_start=8, margin_end=8)
+        l = Gtk.Label(label=text, xalign=0); l.get_style_context().add_class("hdr"); b.pack_start(l, True, True, 0)
+        if btn_text:
+            bt = Gtk.Button(label=btn_text); bt.get_style_context().add_class("pill"); bt.connect("clicked", cb)
+            b.pack_end(bt, False, False, 0)
+        return b
+
+    def build_home(self):
+        """Windows 11 25H2-style single scrollable page: Pinned (2 rows, Show all), Recommended (optional), All (Category/Grid/List)."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_end=6)
+        self.pin_expanded = False
+        pins = pinned_ids()
+        self.pin_btn = None
+        box.pack_start(self.header("Pinned", "Show all  \u203a" if len(pins) > 2 * COLS else None, self.toggle_pins), False, False, 4)
+        self.pin_grid = Gtk.FlowBox(max_children_per_line=COLS, min_children_per_line=COLS, homogeneous=True,
+                                    selection_mode=Gtk.SelectionMode.NONE, row_spacing=2, column_spacing=2)
+        self.pin_tiles = [self.tile(a) for a in pins]
+        for t in self.pin_tiles: self.pin_grid.add(t)
+        box.pack_start(self.pin_grid, False, False, 0)
+        if show_recommended():
+            box.pack_start(self.header("Recommended", "More  \u203a" if len(recent_files(12)) > 3 else None, lambda *_: None), False, False, 10)
+            rec = recent_files(3 if COLS == 6 else 6)
+            if rec:
+                rg = Gtk.Grid(column_homogeneous=True, column_spacing=6, row_spacing=2)
+                for i, p in enumerate(rec):
+                    rg.attach(self.file_row(p), i % 3, i // 3, 1, 1)
+                box.pack_start(rg, False, False, 0)
+            else:
+                e = Gtk.Label(label="The files you open recently will show up here.", xalign=0, margin_start=10, margin_bottom=4)
+                e.get_style_context().add_class("empty"); box.pack_start(e, False, False, 0)
+        # All: header with a view selector, like 25H2 ("View: Category / Grid / List")
+        hb = Gtk.Box(spacing=6, margin_start=8, margin_end=8, margin_top=12)
+        l = Gtk.Label(label="All", xalign=0); l.get_style_context().add_class("hdr"); hb.pack_start(l, True, True, 0)
+        vb = Gtk.MenuButton(); vb.get_style_context().add_class("pill")
+        self.view_lbl = Gtk.Label(label="View: " + VIEW_NAMES[start_view()]); vb.add(self.view_lbl)
+        m = Gtk.Menu()
+        for key in ("category", "grid", "list"):
+            it = Gtk.MenuItem(label=VIEW_NAMES[key]); it.connect("activate", lambda _w, k=key: self.set_view(k)); m.append(it)
+        m.show_all(); vb.set_popup(m); self.view_menu = m
+        hb.pack_end(vb, False, False, 0); box.pack_start(hb, False, False, 4)
+        self.all_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.pack_start(self.all_box, False, False, 0)
+        self.fill_all(start_view())
+        sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); sw.add(box)
+        sw.get_style_context().add_class("page")
+        GLib.idle_add(self.apply_pins)
+        return sw
+
+    def toggle_pins(self, btn):
+        self.pin_expanded = not self.pin_expanded
+        btn.set_label("Show less  \u2039" if self.pin_expanded else "Show all  \u203a")
+        self.apply_pins()
+
+    def apply_pins(self):
+        for i, t in enumerate(self.pin_tiles):
+            t.get_parent().set_visible(self.pin_expanded or i < 2 * COLS)
+        return False
+
+    def set_view(self, key):
+        try:
+            os.makedirs(os.path.dirname(VIEW_FILE), exist_ok=True); open(VIEW_FILE, "w").write(key + "\n")
+        except OSError:
+            pass
+        self.view_lbl.set_text("View: " + VIEW_NAMES[key]); self.fill_all(key)
+
+    def fill_all(self, key):
+        for c in self.all_box.get_children(): self.all_box.remove(c)
+        apps = all_apps()
+        if key == "category":
+            groups = {}
+            for a in apps: groups.setdefault(category_of(a), []).append(a)
+            fb = Gtk.FlowBox(max_children_per_line=COLS // 2, min_children_per_line=COLS // 2, homogeneous=True,
+                             selection_mode=Gtk.SelectionMode.NONE, row_spacing=8, column_spacing=8)
+            for name in CATEGORY_ORDER:
+                if name in groups: fb.add(self.category_card(name, groups[name]))
+            self.all_box.pack_start(fb, False, False, 0)
+        elif key == "grid":
+            letter = None; fb = None
+            for a in apps:
+                c = a.get_display_name()[:1].upper(); c = c if c.isalpha() else "#"
+                if c != letter:
+                    letter = c; lab = Gtk.Label(label=c, xalign=0); lab.get_style_context().add_class("letter"); self.all_box.pack_start(lab, False, False, 0)
+                    fb = Gtk.FlowBox(max_children_per_line=COLS, min_children_per_line=COLS, homogeneous=True,
+                                     selection_mode=Gtk.SelectionMode.NONE, row_spacing=2, column_spacing=2)
+                    self.all_box.pack_start(fb, False, False, 0)
+                fb.add(self.tile(a))
+        else:
+            letter = None
+            for a in apps:
+                c = a.get_display_name()[:1].upper(); c = c if c.isalpha() else "#"
+                if c != letter:
+                    letter = c; lab = Gtk.Label(label=c, xalign=0); lab.get_style_context().add_class("letter"); self.all_box.pack_start(lab, False, False, 0)
+                self.all_box.pack_start(self.app_row(a), False, False, 0)
+        self.all_box.show_all()
+
+    def category_card(self, name, apps):
+        """25H2 category tile: a rounded card holding up to 4 app icons (2x2) with the category name below."""
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card = Gtk.Grid(row_spacing=4, column_spacing=4, halign=Gtk.Align.CENTER, column_homogeneous=True, row_homogeneous=True); card.get_style_context().add_class("catcard"); card.set_size_request(124, 124)
+        for i, a in enumerate(apps[:4]):
+            b = Gtk.Button(); b.get_style_context().add_class("caticon"); b.set_tooltip_text(a.get_display_name())
+            b.add(icon_image(a.get_icon(), 34)); b.connect("clicked", lambda _w, x=a: self.launch(x))
+            card.attach(b, i % 2, i // 2, 1, 1)
+        v.pack_start(card, False, False, 0)
+        l = Gtk.Label(label=name, justify=Gtk.Justification.CENTER, ellipsize=Pango.EllipsizeMode.END); l.get_style_context().add_class("catname")
+        v.pack_start(l, False, False, 0)
+        return v
+
+    def build_bottom(self):
+        bar = Gtk.Box(spacing=6); bar.get_style_context().add_class("bottom")
+        inner = Gtk.Box(spacing=6, margin_start=36, margin_end=36, margin_top=10, margin_bottom=10)
+        bar.pack_start(inner, True, True, 0)
+        try:
+            name = pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0] or getpass.getuser()
+        except KeyError:
+            name = getpass.getuser()
+        ub = Gtk.Button(); ub.get_style_context().add_class("flat2")
+        hb = Gtk.Box(spacing=10)
+        av = avatar_image(32)
+        hb.pack_start(av, False, False, 0)
+        ul = Gtk.Label(label=name); ul.get_style_context().add_class("uname"); hb.pack_start(ul, False, False, 0)
+        ub.add(hb); ub.connect("clicked", lambda *_: self.run(["xfce4-accounts-settings"]) if GLib.find_program_in_path("xfce4-accounts-settings") else None)
+        inner.pack_start(ub, False, False, 0)
+        pb = Gtk.MenuButton(); pb.get_style_context().add_class("flat2"); pb.set_direction(Gtk.ArrowType.UP)
+        pi = Gtk.Image.new_from_icon_name("system-shutdown-symbolic", Gtk.IconSize.LARGE_TOOLBAR); pb.add(pi)
+        pb.set_tooltip_text("Power")
+        menu = Gtk.Menu()
+        for label, cmd in (("Lock", ["xflock4"]), ("Sign out", ["xfce4-session-logout", "--logout", "--fast"]),
+                           ("Restart", ["xfce4-session-logout", "--reboot", "--fast"]),
+                           ("Shut down", ["xfce4-session-logout", "--halt", "--fast"])):
+            it = Gtk.MenuItem(label=label); it.connect("activate", lambda _w, c=cmd: self.run(c)); menu.append(it)
+        menu.show_all(); pb.set_popup(menu)
+        self.power_menu = menu
+        inner.pack_end(pb, False, False, 0)
+        return bar
+
+    # --- widgets
+    def tile(self, a):
+        b = Gtk.Button(); b.get_style_context().add_class("tile"); b.set_tooltip_text(a.get_description() or a.get_display_name())
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        v.pack_start(icon_image(a.get_icon(), 40), False, False, 0)
+        l = Gtk.Label(label=SHORT.get(a.get_id() or "", a.get_display_name()), max_width_chars=11, ellipsize=Pango.EllipsizeMode.END, justify=Gtk.Justification.CENTER)
+        v.pack_start(l, False, False, 0); b.add(v)
+        if a.get_id() == "wonda-msapps.desktop":
+            b.connect("clicked", lambda *_: self.open_folder(b, ms_apps())); return b
+        b.connect("clicked", lambda *_: self.launch(a)); return b
+
+    def open_folder(self, anchor, apps):
+        """Win11-style Start folder: a rounded popover with the folder's apps (3 per row), fades in 83 ms."""
+        pop = Gtk.Popover(relative_to=anchor, position=Gtk.PositionType.BOTTOM); pop.get_style_context().add_class("folder")
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=12)
+        t = Gtk.Label(label="Microsoft apps", xalign=0); t.get_style_context().add_class("hdr"); v.pack_start(t, False, False, 2)
+        fb = Gtk.FlowBox(max_children_per_line=3, min_children_per_line=3, homogeneous=True, selection_mode=Gtk.SelectionMode.NONE)
+        order = ["Word", "Excel", "PowerPoint", "Outlook", "OneDrive", "Teams", "OneNote", "To Do", "Copilot"]
+        for a in sorted(apps, key=lambda x: order.index(x.get_name()) if x.get_name() in order else 99): fb.add(self.tile(a))
+        v.pack_start(fb, False, False, 0)
+        n = Gtk.Label(label="Web apps: sign in with your Microsoft account on Microsoft's site.", xalign=0); n.get_style_context().add_class("empty")
+        v.pack_start(n, False, False, 2)
+        pop.add(v); v.show_all(); pop.popup()
+
+    def app_row(self, a):
+        b = Gtk.Button(); b.get_style_context().add_class("row")
+        h = Gtk.Box(spacing=12); h.pack_start(icon_image(a.get_icon(), 26), False, False, 0)
+        h.pack_start(Gtk.Label(label=a.get_display_name(), xalign=0, ellipsize=Pango.EllipsizeMode.END), True, True, 0)
+        b.add(h); b.connect("clicked", lambda *_: self.launch(a)); return b
+
+    def file_row(self, path):
+        b = Gtk.Button(); b.get_style_context().add_class("row")
+        h = Gtk.Box(spacing=10)
+        ct, _ = Gio.content_type_guess(path, None)
+        h.pack_start(icon_image(Gio.content_type_get_icon(ct), 30), False, False, 0)
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        v.pack_start(Gtk.Label(label=os.path.basename(path), xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=26), False, False, 0)
+        s = Gtk.Label(label=os.path.dirname(path).replace(os.path.expanduser("~"), "~"), xalign=0,
+                      ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=28)
+        s.get_style_context().add_class("sub"); v.pack_start(s, False, False, 0)
+        h.pack_start(v, True, True, 0); b.add(h)
+        b.connect("clicked", lambda *_: (Gio.AppInfo.launch_default_for_uri("file://" + path, None), self.dismiss()))
+        return b
+
+    # --- behaviour
+    def on_search(self, e):
+        q = e.get_text().strip().lower()
+        if not q:
+            self.stack.set_visible_child_name("home"); return
+        for c in self.results.get_children(): self.results.remove(c)
+        hits = [a for a in all_apps() if q in a.get_display_name().lower() or q in (a.get_description() or "").lower()
+                or q in (a.get_executable() or "").lower() or any(q in k.lower() for k in (a.get_keywords() or []))]
+        hits.sort(key=lambda a: (not a.get_display_name().lower().startswith(q), a.get_display_name().lower()))
+        self.hits = hits
+        if not hits:
+            l = Gtk.Label(label=f"No results for \u201c{e.get_text()}\u201d", margin=20); l.get_style_context().add_class("empty")
+            self.results.add(l)
+        for a in hits[:30]:
+            self.results.add(self.app_row(a))
+        self.results.show_all(); self.stack.set_visible_child_name("search")
+
+    def on_search_activate(self, e):
+        if getattr(self, "hits", None) and self.stack.get_visible_child_name() == "search":
+            self.launch(self.hits[0])
+
+    def on_key(self, w, ev):
+        if ev.keyval == Gdk.KEY_Escape:
+            if self.search.get_text(): self.search.set_text("")
+            elif self.stack.get_visible_child_name() != "home": self.stack.set_visible_child_name("home")
+            else: self.dismiss()
+            return True
+        if ev.keyval in (Gdk.KEY_Super_L, Gdk.KEY_Super_R):
+            self.dismiss(); return True
+        return False
+
+    def on_focus_out(self, *a):
+        if self.power_menu.get_visible(): return False
+        GLib.timeout_add(120, self.close_if_unfocused); return False
+
+    def close_if_unfocused(self):
+        if self.had_focus and not self.is_active() and not self.power_menu.get_visible(): self.dismiss()
+        return False
+
+    def launch(self, a):
+        try:
+            a.launch([], Gdk.Display.get_default().get_app_launch_context())
+        except GLib.Error as e:
+            print(e, file=sys.stderr)
+        self.dismiss()
+
+    def run(self, cmd):
+        subprocess.Popen(cmd, start_new_session=True); self.dismiss()
+
+
+if __name__ == "__main__":
+    try:
+        sys.path.insert(0, "/usr/local/lib/wonda"); import wondastyle
+        _css = wondastyle.css
+    except ImportError:
+        _css = lambda c: c
+    p = Gtk.CssProvider(); p.load_from_data(_css(CSS))
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    _win = Start(sys.argv[1] if len(sys.argv) > 1 else "")
+    # second press of the start button / Super: play the close motion, then exit
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda *_: (_win.dismiss(), False)[1])
+    try:
+        Gtk.main()
+    finally:
+        try:
+            if int(open(PIDF).read()) == os.getpid(): os.remove(PIDF)
+        except (OSError, ValueError):
+            pass

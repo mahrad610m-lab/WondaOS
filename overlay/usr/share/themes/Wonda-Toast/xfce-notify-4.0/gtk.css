@@ -1,0 +1,10 @@
+/* Wonda toast: Windows 11-style notification card (original CSS for xfce4-notifyd) */
+#XfceNotifyWindow { background-color: rgba(243,243,243,0.97); border: 1px solid rgba(0,0,0,0.10); border-radius: 8px;
+                    padding: 14px; font-family: "Selawik", "Noto Sans"; }
+#XfceNotifyWindow:hover { background-color: rgba(249,249,249,0.98); }
+#XfceNotifyWindow label#summary { font-weight: 600; font-size: 10.5pt; color: #1b1b1b; }
+#XfceNotifyWindow label#body { font-size: 9.5pt; color: #3b3b3b; }
+#XfceNotifyWindow image#icon { margin-right: 8px; }
+#XfceNotifyWindow button { background: #FBFBFB; border: 1px solid #E0E0E0; border-radius: 4px; padding: 4px 12px; box-shadow: none; background-image: none; }
+#XfceNotifyWindow button:hover { background: #F0F0F0; }
+#XfceNotifyWindow progressbar progress { background-color: #0067C0; border-radius: 2px; }

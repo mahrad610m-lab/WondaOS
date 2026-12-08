@@ -1,0 +1,9 @@
+#!/bin/sh
+# Session guest agents only inside the matching hypervisor (nothing runs on real hardware).
+#   wonda-guest-session spice   -> spice-vdagent  (QEMU/UTM/virt-manager with a SPICE channel)
+#   wonda-guest-session vmware  -> vmware-user    (VMware: resize, clipboard, drag and drop)
+case "$1" in
+  spice)  [ -e /dev/virtio-ports/com.redhat.spice.0 ] && exec /usr/bin/spice-vdagent ;;
+  vmware) [ "$(systemd-detect-virt 2>/dev/null)" = vmware ] && exec /usr/bin/vmware-user-suid-wrapper ;;
+esac
+exit 0

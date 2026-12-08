@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-notifyd" version="1.0">
+  <property name="theme" type="string" value="Wonda-Toast"/>
+  <property name="notify-location" type="string" value="bottom-right"/>
+  <property name="initial-opacity" type="double" value="1"/>
+  <property name="do-fadeout" type="bool" value="true"/>
+  <property name="do-slideout" type="bool" value="true"/>
+  <property name="do-not-disturb" type="bool" value="false"/>
+  <property name="expire-timeout" type="int" value="5"/>
+  <property name="notification-log" type="bool" value="true"/>
+  <property name="log-level" type="uint" value="1"/>
+  <property name="log-level-apps" type="uint" value="0"/>
+  <property name="log-max-size" type="uint" value="100"/>
+  <property name="log-max-size-enabled" type="bool" value="true"/>
+  <property name="plugin" type="empty">
+    <property name="hide-on-read" type="bool" value="false"/>
+  </property>
+</channel>

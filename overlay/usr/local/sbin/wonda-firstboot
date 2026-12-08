@@ -1,0 +1,27 @@
+#!/bin/sh
+# WondaOS Everest: installed system's first boot "Installing WondaOS" phase (runs once, before the login screen).
+# Shows progress on the Plymouth splash (wonda theme: `wonda-install:NN` messages) and in /run/wonda-firstboot/progress,
+# which the first sign-in screen (wonda-oobe) picks up and carries to 100 % before fading into the setup pages.
+# Light on purpose: works at 512 MB; every step is allowed to fail.
+FLAG=/var/lib/wonda/firstboot-pending
+R=/run/wonda-firstboot
+[ -e "$FLAG" ] || exit 0
+grep -qw 'boot=live' /proc/cmdline && exit 0          # never in the live session
+mkdir -p $R
+step() {  # step PERCENT
+  echo "$1" > $R/progress
+  plymouth display-message --text="wonda-install:$1" 2>/dev/null || true
+}
+pace() { sleep "$1" 2>/dev/null || true; }
+step 1;  pace 1
+step 6;  ldconfig 2>/dev/null; pace 1
+step 14; systemd-machine-id-setup >/dev/null 2>&1; pace 1
+step 22; fc-cache -s >/dev/null 2>&1; pace 1
+step 34; for t in /usr/share/icons/*/; do [ -f "$t/index.theme" ] && gtk-update-icon-cache -q -f "$t" 2>/dev/null; done; pace 1
+step 46; update-desktop-database -q /usr/share/applications 2>/dev/null; update-mime-database /usr/share/mime >/dev/null 2>&1; pace 1
+step 55; glib-compile-schemas /usr/share/glib-2.0/schemas 2>/dev/null; pace 1
+step 63; rm -rf /var/cache/apt/archives/*.deb /var/lib/apt/lists/partial/* 2>/dev/null; journalctl --vacuum-size=16M >/dev/null 2>&1; pace 1
+step 70
+rm -f "$FLAG"
+touch $R/done
+exit 0

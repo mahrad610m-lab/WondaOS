@@ -1,0 +1,15 @@
+#!/bin/sh
+# Point this user's default browser + taskbar/Start pins at Google Chrome once it is installed (else Chromium).
+# Runs at login (autostart) and right after wonda-firstnet installs Chrome. Cheap: a few seds, then exits.
+if [ -e /usr/share/applications/google-chrome.desktop ]; then new=google-chrome.desktop; old=chromium.desktop
+else exit 0; fi
+[ -e "$HOME/.config/wonda/browser-synced" ] && exit 0
+xdg-settings set default-web-browser $new 2>/dev/null || true
+M=$HOME/.config/mimeapps.list; mkdir -p $HOME/.config
+[ -f $M ] && sed -i "s/=$old/=$new/g; s/=firefox-esr.desktop/=$new/g" $M
+P=$HOME/.config/wonda-start/pinned; [ -f $P ] && sed -i "s/^$old\$/$new/; s/^firefox-esr.desktop\$/$new/" $P
+D=$HOME/.config/xfce4/panel/docklike-3.rc
+if [ -f $D ]; then sed -i "s#/usr/share/applications/$old#/usr/share/applications/$new#; s#/usr/share/applications/firefox-esr.desktop#/usr/share/applications/$new#" $D
+  [ -n "$DISPLAY" ] && (xfce4-panel -r >/dev/null 2>&1 &); fi
+for d in "$HOME/Desktop" "$(xdg-user-dir DESKTOP 2>/dev/null)"; do [ -e "$d/chromium.desktop" ] && rm -f "$d/chromium.desktop"; done
+mkdir -p $HOME/.config/wonda; touch $HOME/.config/wonda/browser-synced

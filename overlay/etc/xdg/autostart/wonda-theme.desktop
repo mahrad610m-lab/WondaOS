@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=WondaOS light/dark mode
+Exec=/usr/local/bin/wonda-theme login
+NoDisplay=true
+X-XFCE-Autostart-Override=true

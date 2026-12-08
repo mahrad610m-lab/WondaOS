@@ -1,0 +1,2 @@
+Fluent-icon-theme 2026-07-27 and Fluent-gtk-theme 2025-04-17 (vinceliuice, GPL-3.0). Built with install.sh (icons: default; gtk: -c light -s standard --tweaks round). Archive holds Fluent + .Fluent-base (Fluent symlinks into it). Icons index Inherits=Papirus,hicolor.
+Dark: Fluent-round-Dark gtk (-c dark) + Fluent-dark icons (Inherits=Fluent,Papirus-Dark,hicolor).

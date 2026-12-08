@@ -1,0 +1,158 @@
+#!/usr/bin/python3
+"""wonda-theme - WondaOS light / dark / automatic mode (original code).
+
+  wonda-theme light|dark|auto   save the choice (~/.config/wonda/theme) and apply it now
+  wonda-theme toggle            light <-> dark
+  wonda-theme check             apply only if the effective mode changed (systemd user timer, every 5 min)
+  wonda-theme login             apply everything once at login (autostart)
+  wonda-theme status            print the choice, the effective mode and today's sunrise/sunset
+
+One switch changes: GTK theme, xfwm4 theme, icon theme, panel colours (+ the taskbar CSS inside the GTK theme),
+notification theme, the grouped status icon, the mode read by Wonda Start / quick settings / Settings / OSD
+(~/.config/wonda/mode), and the desktop wallpaper on every monitor/workspace (unless the user picked their own photo,
+recorded by Settings in ~/.config/wonda/wallpaper)."""
+import os, sys, subprocess
+
+CFG = os.path.expanduser("~/.config/wonda")
+CHOICE, MODE, CUSTOM_WP = (os.path.join(CFG, n) for n in ("theme", "mode", "wallpaper"))
+BG = "/usr/share/backgrounds/wonda"
+WALL = {"light": BG + "/wonda-bloom-light.jpg", "dark": BG + "/wonda-bloom-dark.jpg"}
+LOOK = {  # gtk/xfwm4 theme, icon theme, panel rgba, notifyd theme, fallbacks
+    "light": ("Fluent-round-Light", "Fluent", (0.953, 0.957, 0.973, 0.86), "Wonda-Toast", "Orchis-Light", "Papirus"),
+    "dark": ("Fluent-round-Dark", "Fluent-dark", (0.125, 0.125, 0.137, 0.86), "Wonda-Toast-Dark", "Orchis-Dark", "Papirus-Dark"),
+}
+
+
+def read(p, default=""):
+    try:
+        return open(p).read().strip() or default
+    except OSError:
+        return default
+
+
+def write(p, v):
+    os.makedirs(CFG, exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w") as f: f.write(v + "\n")
+    os.replace(tmp, p)
+
+
+def choice():
+    c = read(CHOICE, "light")
+    return c if c in ("light", "dark", "auto") else "light"
+
+
+def effective(c=None):
+    c = c or choice()
+    if c != "auto": return c
+    sys.path.insert(0, "/usr/local/lib/wonda")
+    import wondasun
+    return "dark" if wondasun.is_dark_now() else "light"
+
+
+def xq(*args):
+    return subprocess.run(["xfconf-query"] + list(args), capture_output=True, text=True)
+
+
+def xset(ch, prop, typ, val):
+    xq("-c", ch, "-p", prop, "-n", "-t", typ, "-s", str(val))
+
+
+def monitors():
+    """xrandr monitor names (needs DISPLAY); xfdesktop keys backdrops by 'monitor<name>'"""
+    if not os.environ.get("DISPLAY"): return []
+    try:
+        out = subprocess.run(["xrandr", "--listmonitors"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [l.split()[-1] for l in out.splitlines()[1:] if l.split()]
+
+
+def set_wallpaper(mode):
+    if os.path.exists(CUSTOM_WP):  # the user chose their own picture in Settings: leave it
+        return
+    img = WALL[mode]
+    if not os.path.exists(img): return
+    props = [p for p in xq("-c", "xfce4-desktop", "-l").stdout.split() if p.endswith("/last-image")]
+    try:
+        nws = int(xq("-c", "xfwm4", "-p", "/general/workspace_count").stdout.strip() or 1)
+    except ValueError:
+        nws = 1
+    for m in monitors():
+        for w in range(max(1, nws)):
+            p = f"/backdrop/screen0/monitor{m}/workspace{w}/last-image"
+            if p not in props: props.append(p)
+    for p in props:
+        cur = xq("-c", "xfce4-desktop", "-p", p).stdout.strip()
+        if cur and not cur.startswith("/usr/share/backgrounds/"):   # a personal picture set outside Settings: keep it
+            continue
+        xset("xfce4-desktop", p, "string", img)
+        base = p.rsplit("/", 1)[0]
+        xset("xfce4-desktop", base + "/image-style", "int", 5)
+
+
+def apply(mode):
+    gtk, icons, rgba, toast, gtk_fb, icon_fb = LOOK[mode]
+    if not os.path.isdir("/usr/share/themes/" + gtk): gtk = gtk_fb
+    if not os.path.isdir("/usr/share/icons/" + icons): icons = icon_fb
+    write(MODE, mode)                       # Wonda apps + status icon read this
+    xset("xsettings", "/Net/ThemeName", "string", gtk)
+    xset("xsettings", "/Net/IconThemeName", "string", icons)
+    xset("xfwm4", "/general/theme", "string", gtk)
+    xset("xfce4-panel", "/panels/dark-mode", "bool", "true" if mode == "dark" else "false")
+    xq("-c", "xfce4-panel", "-p", "/panels/panel-1/background-rgba", "-n",
+       "-t", "double", "-t", "double", "-t", "double", "-t", "double", *sum((["-s", str(v)] for v in rgba), []))
+    if os.path.isdir("/usr/share/themes/" + toast):
+        xset("xfce4-notifyd", "/theme", "string", toast)
+    set_wallpaper(mode)
+    # refresh the grouped status icon now instead of on its next 10 s poll
+    if os.environ.get("DISPLAY"):
+        try:  # fire and forget: the panel answers asynchronously
+            for g in ("genmon-23", "genmon-25"):   # status group + search bar pill
+                subprocess.Popen(["xfce4-panel", f"--plugin-event={g}:refresh:bool:true"], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            pass
+
+
+def in_session():
+    if os.environ.get("DISPLAY"): return True
+    uid = str(os.getuid())
+    for pid in os.listdir("/proc"):
+        if pid.isdigit():
+            try:
+                if os.stat("/proc/" + pid).st_uid == int(uid) and read(f"/proc/{pid}/comm") == "xfce4-session":
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+def main():
+    a = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if a in ("light", "dark", "auto", "toggle"):
+        if a == "toggle": a = "light" if read(MODE, "light") == "dark" else "dark"
+        write(CHOICE, a); apply(effective(a)); print(a, effective(a)); return
+    if a == "check":
+        if choice() != "auto" or not in_session(): return
+        m = effective()
+        if m != read(MODE, "light"): apply(m)
+        return
+    if a == "login":
+        # let the user timer see the X display (xrandr for per-monitor wallpaper keys)
+        subprocess.run(["systemctl", "--user", "import-environment", "DISPLAY", "XAUTHORITY"], capture_output=True)
+        apply(effective()); return
+    if a == "status":
+        sys.path.insert(0, "/usr/local/lib/wonda")
+        import wondasun
+        z, city, lat, lon = wondasun.location()
+        r, s = wondasun.sun_times()
+        fmt = lambda x: x.strftime("%H:%M") if hasattr(x, "strftime") else str(x)
+        print(f"choice={choice()} effective={effective()} applied={read(MODE, 'light')} zone={z} city={city} "
+              f"lat={lat:.2f} lon={lon:.2f} sunrise={fmt(r)} sunset={fmt(s)}")
+        return
+    print(__doc__); sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

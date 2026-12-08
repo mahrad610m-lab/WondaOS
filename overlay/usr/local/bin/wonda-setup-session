@@ -1,0 +1,14 @@
+#!/bin/sh
+# WondaOS Setup kiosk session (Windows Setup-style): no panel, no desktop icons, no wallpaper.
+# Deep violet gradient backdrop + Calamares as a centred rounded card. Reboots when the install finishes
+# (Calamares 'finished' page, restart checked by default); if Setup is closed instead, the normal desktop starts.
+export WONDA_KIOSK=1 NO_AT_BRIDGE=1
+xsetroot -solid "#24104F" 2>/dev/null
+xfwm4 --compositor=on >/dev/null 2>&1 &
+/usr/local/bin/wonda-setup-backdrop --kiosk >/tmp/wonda-setup-backdrop.log 2>&1 &
+sleep 1
+/usr/local/bin/install-wonda
+# installer closed without rebooting: continue into the live desktop
+pkill -f wonda-setup-backdrop
+pkill -x xfwm4
+exec startxfce4

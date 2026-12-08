@@ -1,0 +1,21 @@
+#!/bin/bash
+# Wonda Clean backend. usage: wonda-clean-helper scan|clean USER
+# Clears apt cache, the user's thumbnails + trash, rotated/old logs and journal older than 7 days.
+U=${2:-wonda}; H=$(getent passwd "$U" | cut -d: -f6); [ -d "$H" ] || H=/home/$U
+TARGETS=(/var/cache/apt/archives "$H/.cache/thumbnails" "$H/.local/share/Trash" /var/log/journal /var/tmp)
+sz(){ du -sb "$@" 2>/dev/null | awk '{s+=$1} END{print s+0}'; }
+oldlogs(){ find /var/log -type f \( -name '*.gz' -o -name '*.[0-9]' -o -name '*.old' -o -name '*.xz' \) 2>/dev/null; }
+scan(){ a=$(sz "${TARGETS[@]}"); b=$(oldlogs | xargs -r du -cb 2>/dev/null | tail -n1 | cut -f1); echo $(( a + ${b:-0} )); }
+case "$1" in
+  scan) echo "TOTAL $(scan)";;
+  clean)
+    before=$(scan)
+    echo "STEP Package cache"; apt-get clean >/dev/null 2>&1
+    echo "STEP Thumbnails"; rm -rf "$H/.cache/thumbnails/"* 2>/dev/null
+    echo "STEP Trash"; rm -rf "$H/.local/share/Trash/files/"* "$H/.local/share/Trash/info/"* 2>/dev/null
+    echo "STEP Old logs"; oldlogs | xargs -r rm -f; journalctl --vacuum-time=7d >/dev/null 2>&1
+    echo "STEP Temporary files"; find /var/tmp -mindepth 1 -mtime +2 -delete 2>/dev/null
+    after=$(scan); f=$(( before - after )); [ $f -lt 0 ] && f=0
+    echo "FREED $f";;
+  *) echo "usage: $0 scan|clean USER"; exit 2;;
+esac

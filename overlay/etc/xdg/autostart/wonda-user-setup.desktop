@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=WondaOS user folders
+Exec=/usr/local/bin/wonda-user-setup
+NoDisplay=true

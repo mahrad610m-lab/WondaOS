@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Search
+Comment=Search apps and files
+Exec=/usr/local/bin/wonda-search
+Icon=system-search-symbolic
+Terminal=false
+StartupNotify=false
+NoDisplay=true

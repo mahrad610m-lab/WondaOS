@@ -1,0 +1,5 @@
+Command=/usr/local/bin/wonda-searchbar
+UseLabel=0
+Text=
+UpdatePeriod=600000
+Font=Selawik 9

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<actions>
+<action><icon>folder-new-symbolic</icon><name>New folder</name><submenu></submenu><unique-id>1765000000000001-1</unique-id>
+<command>sh -c 'cd "$1" 2&gt;/dev/null || cd "$(dirname "$1")"; n="New folder"; i=2; while [ -e "$n" ]; do n="New folder ($i)"; i=$((i+1)); done; mkdir "$n"' sh %f</command>
+<description>Create a new folder here</description><range></range><patterns>*</patterns>
+<directories/><audio-files/><image-files/><other-files/><text-files/><video-files/></action>
+<action><icon>edit-cut-symbolic</icon><name>Cut</name><submenu></submenu><unique-id>1765000000000002-1</unique-id>
+<command>xdotool key --clearmodifiers ctrl+x</command><description>Cut</description><range>*</range><patterns>*</patterns>
+<directories/><audio-files/><image-files/><other-files/><text-files/><video-files/></action>
+<action><icon>edit-copy-symbolic</icon><name>Copy</name><submenu></submenu><unique-id>1765000000000003-1</unique-id>
+<command>xdotool key --clearmodifiers ctrl+c</command><description>Copy</description><range>*</range><patterns>*</patterns>
+<directories/><audio-files/><image-files/><other-files/><text-files/><video-files/></action>
+<action><icon>edit-paste-symbolic</icon><name>Paste</name><submenu></submenu><unique-id>1765000000000004-1</unique-id>
+<command>xdotool key --clearmodifiers ctrl+v</command><description>Paste</description><range>*</range><patterns>*</patterns>
+<directories/><audio-files/><image-files/><other-files/><text-files/><video-files/></action>
+<action><icon>edit-rename-symbolic</icon><name>Rename</name><submenu></submenu><unique-id>1765000000000005-1</unique-id>
+<command>xdotool key --clearmodifiers F2</command><description>Rename</description><range>*</range><patterns>*</patterns>
+<directories/><audio-files/><image-files/><other-files/><text-files/><video-files/></action>
+<action><icon>emblem-shared-symbolic</icon><name>Share</name><submenu></submenu><unique-id>1765000000000006-1</unique-id>
+<command>sh -c 'printf "%s\n" "$@" | xclip -selection clipboard 2&gt;/dev/null; notify-send -i emblem-shared "Share" "Path copied to the clipboard"' sh %F</command><description>Copy the path to share it</description><range>*</range><patterns>*</patterns>
+<directories/><audio-files/><image-files/><other-files/><text-files/><video-files/></action>
+<action><icon>user-trash-symbolic</icon><name>Delete</name><submenu></submenu><unique-id>1765000000000007-1</unique-id>
+<command>xdotool key --clearmodifiers Delete</command><description>Move to the Recycle Bin</description><range>*</range><patterns>*</patterns>
+<directories/><audio-files/><image-files/><other-files/><text-files/><video-files/></action>
+<action><icon>utilities-terminal-symbolic</icon><name>Open in Terminal</name><submenu></submenu><unique-id>1765000000000008-1</unique-id>
+<command>xfce4-terminal --working-directory %f</command><description>Open a terminal here</description><range></range><patterns>*</patterns><directories/></action>
+<action><icon>wonda-wineplus</icon><name>Open with Wine+</name><submenu></submenu><unique-id>1765000000000009-1</unique-id>
+<command>wine start /unix %f</command><description>Run this Windows program with Wine+</description><range>1</range>
+<patterns>*.exe;*.EXE;*.msi;*.MSI;*.bat;*.BAT;*.lnk</patterns><other-files/></action>
+</actions>

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=WondaOS Setup
+Comment=Install WondaOS (kiosk installer session, no desktop)
+Exec=/usr/local/bin/wonda-setup-session
+Type=Application

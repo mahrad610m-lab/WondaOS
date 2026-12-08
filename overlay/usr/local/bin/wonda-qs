@@ -1,0 +1,672 @@
+#!/usr/bin/python3
+"""Wonda quick settings + notification centre (GTK3, original code; started on demand, nothing resident).
+  wonda-qs                quick settings: Wi-Fi, night light, do not disturb, volume, battery
+  wonda-qs --notify       notification centre + calendar (taskbar bell / clock)
+  wonda-qs --icon         only refresh the taskbar status icon (called by NetworkManager dispatcher / login)
+Wi-Fi uses nmcli, volume uses wpctl (PipeWire), night light uses wonda-nightlight, DND uses xfce4-notifyd."""
+import os, sys, signal, subprocess, glob, shutil, sqlite3, datetime
+
+MODE = sys.argv[1] if len(sys.argv) > 1 else "--qs"
+ICONDIR = "/usr/share/wonda/qs"
+STATE_IMG = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wonda-qs-status.png")
+
+
+def sh(cmd, timeout=6):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def wifi_state():
+    """returns (radio_on, ssid_or_None, wired_connected)"""
+    radio = sh(["nmcli", "-t", "radio", "wifi"]) == "enabled"
+    ssid, wired = None, False
+    for l in sh(["nmcli", "-t", "-f", "TYPE,STATE,CONNECTION", "device"]).splitlines():
+        p = l.split(":")
+        if len(p) >= 3 and p[1] == "connected":
+            if p[0] == "wifi": ssid = p[2]
+            if p[0] == "ethernet": wired = True
+    return radio, ssid, wired
+
+
+def volume():
+    o = sh(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])     # "Volume: 0.60 [MUTED]"
+    try:
+        return float(o.split()[1]), "MUTED" in o, True
+    except (IndexError, ValueError):
+        return 0.0, True, False
+
+
+def battery():
+    for b in sorted(glob.glob("/sys/class/power_supply/BAT*")):
+        try:
+            cap = int(open(b + "/capacity").read()); st = open(b + "/status").read().strip()
+            return cap, st
+        except (OSError, ValueError):
+            pass
+    return None, None
+
+
+def status_icon():
+    """choose the pre-rendered grouped icon (network + volume [+ battery]) and point the panel at it"""
+    radio, ssid, wired = wifi_state(); v, muted, have = volume(); cap, st = battery()
+    net = "wired" if wired else ("wifi" if ssid else "nonet")
+    vol = "mute" if (muted or not have or v == 0) else ("low" if v < 0.34 else "high")
+    bat = "" if cap is None else ("-batchg" if st == "Charging" else ("-batlow" if cap < 20 else "-bat"))
+    src = f"{ICONDIR}/qs-{net}-{vol}{bat}.png"
+    if os.path.exists(src):
+        try:
+            shutil.copyfile(src, STATE_IMG + ".tmp"); os.replace(STATE_IMG + ".tmp", STATE_IMG)
+        except OSError:
+            pass
+    return src
+
+
+if MODE == "--icon" or MODE == "--genmon":
+    status_icon()
+    if MODE == "--genmon":       # xfce4-genmon-plugin protocol
+        radio, ssid, wired = wifi_state(); v, muted, have = volume(); cap, st = battery()
+        tip = ("Ethernet" if wired else (ssid or "Not connected")) + f" \u2022 Volume {int(round((v ** (1/3)) * 100)) if have else 0}%" + (" (muted)" if muted else "")
+        if cap is not None: tip += f" \u2022 Battery {cap}%"
+        print(f"<img>{STATE_IMG}</img><click>/usr/local/bin/wonda-qs</click><tool>{tip}</tool>")
+    sys.exit(0)
+
+PIDF = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wonda-qs.pid")
+try:
+    old = int(open(PIDF).read())
+    if old != os.getpid() and os.path.exists(f"/proc/{old}") and "wonda-qs" in open(f"/proc/{old}/cmdline").read():
+        os.kill(old, signal.SIGTERM); sys.exit(0)
+except (OSError, ValueError):
+    pass
+open(PIDF, "w").write(str(os.getpid()))
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib, Pango
+sys.path.insert(0, "/usr/local/lib/wonda")
+try:
+    import wondamotion
+except Exception as _e:
+    print("no motion:", _e, file=sys.stderr); wondamotion = None
+
+CSS = b"""
+* { font-family: "Selawik", "Noto Sans"; }
+window.wqs { background: transparent; }
+.panel { background: rgba(243,243,243,0.82); border: 1px solid rgba(0,0,0,0.10); border-radius: 10px; }
+.panel.solid { background: #F3F3F3; }
+button.qt { background: #FBFBFB; border: 1px solid #E3E3E3; border-radius: 6px; padding: 10px 0; box-shadow: none;
+            background-image: none; min-width: 96px; min-height: 30px; }
+button.qt:hover { background: #F6F6F6; }
+button.qt.on { background: #0067C0; border-color: #005AA8; }
+button.qt.on image, button.qt.on label { color: #FFFFFF; }
+.qtl { font-size: 8.5pt; color: #1b1b1b; }
+.sub { color: #616161; font-size: 8.5pt; }
+scale trough { min-height: 4px; border-radius: 2px; background: #8A8A8A; }
+scale highlight { background: #0067C0; border-radius: 2px; }
+scale slider { min-width: 18px; min-height: 18px; border-radius: 14px; background: #FFFFFF; border: 5px solid #0067C0; box-shadow: none; }
+button.flat2 { background: transparent; border: none; border-radius: 6px; padding: 6px 8px; box-shadow: none; background-image: none; }
+button.flat2:hover { background: rgba(0,0,0,0.05); }
+box.bottom { background: rgba(232,232,236,0.92); border-top: 1px solid rgba(0,0,0,0.07);
+          border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
+.hdr { font-weight: 600; font-size: 10.5pt; color: #1b1b1b; }
+.card { background: #FFFFFF; border: 1px solid #E8E8E8; border-radius: 8px; padding: 10px; }
+.empty { color: #707070; font-size: 9pt; }
+button.net { background: transparent; border: none; border-radius: 6px; padding: 6px 8px; box-shadow: none; background-image: none; }
+button.net:hover { background: rgba(255,255,255,0.9); }
+entry { border-radius: 6px; }
+calendar { background: transparent; border: none; padding: 4px; }
+calendar:selected { background: #0067C0; color: #FFFFFF; border-radius: 16px; }
+"""
+
+
+def nmcli_bg(args, done=None):
+    def run():
+        r = subprocess.run(["nmcli"] + args, capture_output=True, text=True)
+        if done: GLib.idle_add(done, r.returncode, (r.stdout + r.stderr).strip())
+    import threading; threading.Thread(target=run, daemon=True).start()
+
+
+class Popup(Gtk.Window):
+    def __init__(self, width):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.get_style_context().add_class("wqs")
+        self.set_decorated(False); self.set_skip_taskbar_hint(True); self.set_skip_pager_hint(True)
+        self.set_keep_above(True); self.set_type_hint(Gdk.WindowTypeHint.DIALOG); self.set_resizable(False)
+        scr = self.get_screen(); vis = scr.get_rgba_visual()
+        self.composited = vis is not None and scr.is_composited()
+        if self.composited: self.set_visual(vis); self.set_app_paintable(True)
+        self.width = width
+        self.outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); self.outer.get_style_context().add_class("panel")
+        try:
+            import wondamica; wondamica.attach(self.outer, 10)
+        except Exception as _e:
+            print("mica:", _e, file=sys.stderr)
+        if not self.composited: self.outer.get_style_context().add_class("solid")
+        self.outer.set_margin_bottom(12)          # transparent strip down to the taskbar edge: the flyout slides up out of it
+        self.add(self.outer)
+        self.motion = wondamotion.Flyout(self, travel=80) if wondamotion else None
+        self.had_focus = False; self.busy = False
+        self.connect("focus-in-event", lambda *_: setattr(self, "had_focus", True))
+        self.connect("focus-out-event", lambda *_: GLib.timeout_add(150, self.maybe_close))
+        self.connect("key-press-event", lambda w, e: (self.dismiss(), True)[1] if e.keyval == Gdk.KEY_Escape else False)
+        self.connect("size-allocate", lambda *_: self.place())
+        self.connect("destroy", Gtk.main_quit)
+
+    def place(self):
+        mon = Gdk.Display.get_default().get_primary_monitor() or Gdk.Display.get_default().get_monitor(0)
+        g = mon.get_geometry(); w, h = self.get_size()
+        x, y = g.x + g.width - self.width - 12, g.y + g.height - 48 - h
+        if self.get_position() != (x, y): self.move(x, y)
+
+    def dismiss(self):
+        if getattr(self, "closing", False): return
+        self.closing = True
+        if self.motion: self.motion.leave(self.destroy)
+        else: self.destroy()
+
+    def maybe_close(self):
+        if self.had_focus and not self.is_active() and not self.busy: self.dismiss()
+        return False
+
+    def finish(self):
+        self.set_size_request(self.width, -1); self.show_all(); self.place(); self.present()
+
+
+def first_icon(*names):
+    th = Gtk.IconTheme.get_default()
+    for n in names:
+        if th.has_icon(n): return n
+    return names[-1]
+
+
+def has_battery():
+    return battery()[0] is not None
+
+
+def backlight():
+    for d in sorted(glob.glob("/sys/class/backlight/*")):
+        try:
+            return d, int(open(d + "/brightness").read()), int(open(d + "/max_brightness").read())
+        except (OSError, ValueError):
+            pass
+    return None, 0, 0
+
+
+def rfkill_soft(kind):
+    """True if every rfkill device of this kind is soft-blocked; None if there is none"""
+    seen = False
+    for d in glob.glob("/sys/class/rfkill/rfkill*"):
+        try:
+            if open(d + "/type").read().strip() != kind: continue
+            seen = True
+            if open(d + "/soft").read().strip() == "0": return False
+        except OSError:
+            pass
+    return True if seen else None
+
+
+def sinks():
+    """[(id, name, is_default)] from `wpctl status` (PipeWire)"""
+    out, res, on = sh(["wpctl", "status"]), [], False
+    for l in out.splitlines():
+        t = l.strip(" │├└─")
+        if "Sinks:" in l: on = True; continue
+        if on and (not t or t.endswith(":")): break
+        if on:
+            d = "*" in t; t = t.replace("*", "").strip()
+            try:
+                i, rest = t.split(".", 1); name = rest.split("[")[0].strip()
+                res.append((int(i), name, d))
+            except ValueError:
+                pass
+    return res
+
+
+QS_CSS = b"""
+.qtile { background: #FBFBFB; border: 1px solid #E3E3E3; border-radius: 6px; box-shadow: none; background-image: none;
+         min-height: 44px; padding: 0; }
+.qtile:hover { background: #F6F6F6; }
+.qtile.on { background: #0067C0; border-color: #005AA8; }
+.qtile.on image { color: #FFFFFF; }
+.qtile.on:hover { background: #005AA8; }
+button.qpart { background: transparent; border: none; box-shadow: none; background-image: none; border-radius: 6px; padding: 0 10px; min-height: 44px; }
+button.qarrow { background: transparent; border: none; border-left: 1px solid rgba(0,0,0,0.10); box-shadow: none; background-image: none;
+         border-radius: 0 6px 6px 0; padding: 0 6px; min-height: 44px; min-width: 26px; }
+.qtile.on button.qarrow { border-left: 1px solid rgba(255,255,255,0.35); }
+.qtile.on button.qarrow image { color: #FFFFFF; }
+.qlbl { font-size: 8.5pt; color: #1b1b1b; }
+.qlbl.dim { color: #8A8A8A; }
+.qtile.dim { opacity: 0.45; }
+.qbadge { background: #E5E5E5; border-radius: 9px; min-width: 18px; min-height: 18px; padding: 0; border: none; box-shadow: none; }
+.qhdr { font-weight: 600; font-size: 10.5pt; color: #1b1b1b; }
+button.row { background: transparent; border: none; border-radius: 6px; padding: 8px 10px; box-shadow: none; background-image: none; }
+button.row:hover { background: rgba(0,0,0,0.05); }
+button.row.sel { background: rgba(0,0,0,0.05); }
+.pct { color: #1b1b1b; font-size: 9pt; }
+"""
+
+
+class QuickSettings(Popup):
+    """Windows 11-style quick settings (original code): tile grid, brightness + volume sliders, sub-pages that
+    slide in from the right (Wi-Fi networks, sound output, accessibility), bottom strip with battery / edit / Settings."""
+    HIDDEN = os.path.expanduser("~/.config/wonda/qs-hidden")
+
+    def __init__(self):
+        super().__init__(360)
+        p = Gtk.CssProvider(); p.load_from_data(_css(QS_CSS))
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        self.editing = False
+        try:
+            self.hidden = set(open(self.HIDDEN).read().split())
+        except OSError:
+            self.hidden = set()
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=250,
+                               vhomogeneous=False, interpolate_size=True)
+        self.outer.pack_start(self.stack, True, True, 0)
+        self.main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_start=20, margin_end=20, margin_top=20, margin_bottom=18)
+        self.stack.add_named(self.main, "main")
+        self.grid = Gtk.Grid(column_spacing=12, row_spacing=6, column_homogeneous=True)
+        self.main.pack_start(self.grid, False, False, 0)
+        self.build_tiles()
+        # brightness (only with a backlight)
+        bl, cur, mx = backlight()
+        if bl and mx > 0:
+            bb = Gtk.Box(spacing=10)
+            bb.pack_start(self.icon_btn(first_icon("display-brightness-symbolic", "weather-clear-symbolic"), None), False, False, 0)
+            self.bri = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 5, 100, 1); self.bri.set_draw_value(False)
+            self.bri.set_value(max(5, round(cur * 100 / mx))); self.bri.connect("value-changed", self.on_bri)
+            bb.pack_start(self.bri, True, True, 0); bb.pack_start(Gtk.Box(width_request=30), False, False, 0)
+            self.main.pack_start(bb, False, False, 0); self.bl = (bl, mx)
+        # volume with output picker
+        v, muted, have = volume()
+        vb = Gtk.Box(spacing=10)
+        self.mute_btn = Gtk.Button(); self.mute_btn.get_style_context().add_class("flat2")
+        self.mute_img = Gtk.Image(); self.mute_btn.add(self.mute_img); self.mute_btn.connect("clicked", self.on_mute)
+        self.mute_btn.set_tooltip_text("Mute")
+        vb.pack_start(self.mute_btn, False, False, 0)
+        self.vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1); self.vol.set_draw_value(False)
+        self.vol.set_value(round((v ** (1 / 3)) * 100) if have else 0); self.vol.set_sensitive(have)
+        self.vol.connect("value-changed", self.on_vol); vb.pack_start(self.vol, True, True, 0)
+        ob = self.icon_btn("go-next-symbolic", lambda *_: self.show_page("sound")); ob.set_tooltip_text("Select a sound output")
+        vb.pack_start(ob, False, False, 0)
+        self.muted = muted; self.update_mute_icon(); self.main.pack_start(vb, False, False, 0)
+        # bottom strip: battery left, edit + settings right
+        bar = Gtk.Box(); bar.get_style_context().add_class("bottom")
+        inner = Gtk.Box(spacing=4, margin_start=16, margin_end=10, margin_top=6, margin_bottom=6); bar.pack_start(inner, True, True, 0)
+        cap, st = battery()
+        if cap is not None:
+            ic = "battery-full-charging-symbolic" if st == "Charging" else ("battery-low-symbolic" if cap < 20 else "battery-good-symbolic")
+            inner.pack_start(Gtk.Image.new_from_icon_name(ic, Gtk.IconSize.MENU), False, False, 0)
+            l = Gtk.Label(label=f" {cap}%"); l.get_style_context().add_class("pct"); inner.pack_start(l, False, False, 0)
+        sb = self.icon_btn(first_icon("emblem-system-symbolic", "preferences-system-symbolic"), lambda *_: self.run(["/usr/local/bin/wonda-settings"]))
+        sb.set_tooltip_text("All settings"); inner.pack_end(sb, False, False, 0)
+        self.edit_btn = self.icon_btn(first_icon("document-edit-symbolic", "edit-symbolic"), self.on_edit)
+        self.edit_btn.set_tooltip_text("Edit quick settings"); inner.pack_end(self.edit_btn, False, False, 0)
+        self.done_btn = Gtk.Button(label="Done"); self.done_btn.get_style_context().add_class("flat2"); self.done_btn.set_no_show_all(True)
+        self.done_btn.connect("clicked", self.on_edit); inner.pack_end(self.done_btn, False, False, 0)
+        self.outer.pack_end(bar, False, False, 0)
+        self.build_wifi_page(); self.build_sound_page(); self.build_access_page()
+        self.finish()
+        self.stack.set_visible_child_name("main")
+        if os.environ.get("WONDA_QS_PAGE"):                    # screenshots: open straight on a sub-page
+            GLib.timeout_add(600, lambda: (self.show_page(os.environ["WONDA_QS_PAGE"]), False)[1])
+
+    # ---------- helpers
+    def icon_btn(self, icon, cb):
+        b = Gtk.Button(); b.get_style_context().add_class("flat2")
+        b.add(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR if cb is None else Gtk.IconSize.MENU))
+        if cb: b.connect("clicked", cb)
+        return b
+
+    def tile(self, key, icon, label, on, cb, arrow=None, available=True):
+        """Win11 tile: rounded button (icon, optional split arrow) with the label underneath"""
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        t = Gtk.Box(); t.get_style_context().add_class("qtile")
+        if on: t.get_style_context().add_class("on")
+        if not available: t.get_style_context().add_class("dim")
+        main = Gtk.Button(); main.get_style_context().add_class("qpart")
+        main.add(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU)); t.pack_start(main, True, True, 0)
+        if arrow:
+            a = Gtk.Button(); a.get_style_context().add_class("qarrow"); a.add(Gtk.Image.new_from_icon_name("go-next-symbolic", Gtk.IconSize.MENU))
+            a.connect("clicked", lambda *_: arrow()); t.pack_start(a, False, False, 0)
+        ov = Gtk.Overlay(); ov.add(t)
+        badge = Gtk.Button(halign=Gtk.Align.END, valign=Gtk.Align.START); badge.get_style_context().add_class("qbadge")
+        badge.add(Gtk.Image.new_from_icon_name("list-remove-symbolic", Gtk.IconSize.MENU)); badge.set_no_show_all(True)
+        badge.set_tooltip_text("Unpin"); badge.connect("clicked", lambda *_: self.unpin(key))
+        ov.add_overlay(badge)
+        col.pack_start(ov, False, False, 0)
+        l = Gtk.Label(label=label, max_width_chars=13, ellipsize=Pango.EllipsizeMode.END, justify=Gtk.Justification.CENTER)
+        l.get_style_context().add_class("qlbl"); col.pack_start(l, False, False, 0)
+        col.box, col.label, col.badge, col.key = t, l, badge, key
+        main.connect("clicked", lambda *_: cb(col) if available else None)
+        return col
+
+    def is_on(self, col):
+        return col.box.get_style_context().has_class("on")
+
+    def set_on(self, col, on):
+        (col.box.get_style_context().add_class if on else col.box.get_style_context().remove_class)("on")
+
+    # ---------- tiles
+    def build_tiles(self):
+        for c in self.grid.get_children(): self.grid.remove(c)
+        radio, ssid, wired = wifi_state()
+        has_wifi = "wifi" in sh(["nmcli", "-t", "-f", "TYPE", "device"]).split()
+        bt = rfkill_soft("bluetooth")
+        air = sh(["nmcli", "-t", "radio", "all"]).replace("enabled", "").count(":") >= 0 and \
+            os.path.exists(os.path.expanduser("~/.config/wonda/airplane"))
+        dnd = sh(["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb"]) == "true"
+        nl = os.path.exists(os.path.expanduser("~/.config/wonda-nightlight"))
+        tiles = [
+            ("wifi", first_icon("network-wireless-symbolic"), (ssid or "Wi-Fi") if has_wifi else "Wi-Fi", radio and has_wifi, self.on_wifi,
+             lambda: self.show_page("wifi"), True),
+            ("bluetooth", first_icon("bluetooth-active-symbolic", "bluetooth-symbolic"), "Bluetooth" if bt is not None else "Bluetooth",
+             bt is False, self.on_bt, None, bt is not None),
+            ("airplane", first_icon("airplane-mode-symbolic", "network-wireless-disabled-symbolic"), "Airplane mode", air, self.on_air, None, True),
+            ("focus", first_icon("notifications-disabled-symbolic", "preferences-system-notifications-symbolic"), "Do not disturb", dnd, self.on_dnd, None, True),
+            ("night", first_icon("night-light-symbolic", "weather-clear-night-symbolic"), "Night light", nl, self.on_night, None, True),
+            ("access", first_icon("preferences-desktop-accessibility-symbolic", "accessibility-symbolic"), "Accessibility", False,
+             lambda c: self.show_page("access"), lambda: self.show_page("access"), True),
+        ]
+        if has_battery():
+            es = os.path.exists(os.path.expanduser("~/.config/wonda/energy-saver"))
+            tiles.append(("energy", first_icon("battery-level-50-symbolic", "battery-good-symbolic"), "Energy saver", es, self.on_energy, None, True))
+        self.tiles = {}; n = 0
+        for key, icon, label, on, cb, arrow, avail in tiles:
+            col = self.tile(key, icon, label, on, cb, arrow, avail); self.tiles[key] = col
+            if key in self.hidden and not self.editing: continue
+            if key in self.hidden: col.box.get_style_context().add_class("dim")
+            self.grid.attach(col, n % 3, n // 3, 1, 1); n += 1
+            if self.editing and key not in self.hidden: col.badge.show()
+            if self.editing and key in self.hidden:
+                col.badge.get_children()[0].set_from_icon_name("list-add-symbolic", Gtk.IconSize.MENU); col.badge.set_tooltip_text("Pin"); col.badge.show()
+        self.grid.show_all()
+
+    def unpin(self, key):
+        self.hidden ^= {key}
+        os.makedirs(os.path.dirname(self.HIDDEN), exist_ok=True)
+        open(self.HIDDEN, "w").write(" ".join(sorted(self.hidden)) + "\n")
+        self.build_tiles()
+
+    def on_edit(self, *_):
+        self.editing = not self.editing
+        self.edit_btn.set_visible(not self.editing); self.done_btn.set_visible(self.editing)
+        self.build_tiles()
+
+    def on_wifi(self, col):
+        on = not self.is_on(col); self.set_on(col, on); col.label.set_text("Wi-Fi")
+        nmcli_bg(["radio", "wifi", "on" if on else "off"], lambda *_: status_icon())
+
+    def on_bt(self, col):
+        on = not self.is_on(col); self.set_on(col, on)
+        subprocess.Popen(["rfkill", "unblock" if on else "block", "bluetooth"])
+        if shutil.which("bluetoothctl"): subprocess.Popen(["bluetoothctl", "power", "on" if on else "off"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def on_air(self, col):
+        on = not self.is_on(col); self.set_on(col, on)
+        f = os.path.expanduser("~/.config/wonda/airplane"); os.makedirs(os.path.dirname(f), exist_ok=True)
+        if on:
+            open(f, "w").write("on\n")
+            nmcli_bg(["radio", "all", "off"], lambda *_: status_icon()); subprocess.Popen(["rfkill", "block", "all"])
+            for k in ("wifi", "bluetooth"):
+                if k in self.tiles: self.set_on(self.tiles[k], False)
+        else:
+            try: os.remove(f)
+            except OSError: pass
+            subprocess.Popen(["rfkill", "unblock", "wlan"]); nmcli_bg(["radio", "wifi", "on"], lambda *_: status_icon())
+            if "wifi" in self.tiles: self.set_on(self.tiles["wifi"], True)
+
+    def on_dnd(self, col):
+        on = not self.is_on(col); self.set_on(col, on)
+        subprocess.run(["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb", "-n", "-t", "bool", "-s", "true" if on else "false"])
+
+    def on_night(self, col):
+        on = not self.is_on(col); self.set_on(col, on)
+        subprocess.Popen(["/usr/local/bin/wonda-nightlight", "on" if on else "off"])
+
+    def on_energy(self, col):
+        on = not self.is_on(col); self.set_on(col, on)
+        f = os.path.expanduser("~/.config/wonda/energy-saver")
+        if on:
+            open(f, "w").write("on\n")
+            if hasattr(self, "bri") and self.bri.get_value() > 70: self.bri.set_value(70)
+        else:
+            try: os.remove(f)
+            except OSError: pass
+        if shutil.which("powerprofilesctl"): subprocess.Popen(["powerprofilesctl", "set", "power-saver" if on else "balanced"])
+
+    # ---------- sub-pages
+    def page(self, name, title, extra=None):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_start=12, margin_end=16, margin_top=12, margin_bottom=14)
+        top = Gtk.Box(spacing=6)
+        back = self.icon_btn("go-previous-symbolic", lambda *_: self.stack.set_visible_child_name("main")); back.set_tooltip_text("Back")
+        top.pack_start(back, False, False, 0)
+        l = Gtk.Label(label=title, xalign=0); l.get_style_context().add_class("qhdr"); top.pack_start(l, True, True, 0)
+        if extra: top.pack_end(extra, False, False, 0)
+        box.pack_start(top, False, False, 0)
+        self.stack.add_named(box, name); return box
+
+    def show_page(self, name):
+        if self.editing: return
+        self.stack.set_visible_child_name(name)
+        if name == "wifi": self.scan()
+        if name == "sound": self.fill_sinks()
+
+    def build_wifi_page(self):
+        radio = wifi_state()[0]
+        self.wsw = Gtk.Switch(active=radio, valign=Gtk.Align.CENTER)
+        self.wsw.connect("notify::active", lambda s, _p: (self.set_on(self.tiles["wifi"], s.get_active()),
+                         nmcli_bg(["radio", "wifi", "on" if s.get_active() else "off"], lambda *_: (status_icon(), self.scan())[0])))
+        box = self.page("wifi", "Wi-Fi", self.wsw)
+        sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=300)
+        self.netlist = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2); sc.add(self.netlist)
+        box.pack_start(sc, True, True, 0)
+        more = Gtk.Button(label="More Wi-Fi settings"); more.get_style_context().add_class("flat2"); more.set_halign(Gtk.Align.START)
+        more.connect("clicked", lambda *_: self.run(["/usr/local/bin/wonda-settings", "network"] if os.path.exists("/usr/local/bin/wonda-settings") else ["nm-connection-editor"]))
+        box.pack_end(more, False, False, 0)
+
+    def scan(self):
+        for c in self.netlist.get_children(): self.netlist.remove(c)
+        if not self.wsw.get_active():
+            l = Gtk.Label(label="Wi-Fi is turned off", xalign=0, margin=10); l.get_style_context().add_class("sub"); self.netlist.pack_start(l, False, False, 0)
+            self.netlist.show_all(); return
+        l = Gtk.Label(label="Looking for networks\u2026", xalign=0, margin=10); l.get_style_context().add_class("sub"); self.netlist.pack_start(l, False, False, 0)
+        self.netlist.show_all()
+        nmcli_bg(["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "auto"], self.fill_nets)
+
+    def fill_nets(self, rc, out):
+        for c in self.netlist.get_children(): self.netlist.remove(c)
+        seen = []
+        for line in out.splitlines():
+            p = line.replace("\\:", "\x00").split(":")
+            if len(p) < 4: continue
+            inuse, ssid, sig, sec = [x.replace("\x00", ":") for x in p[:4]]
+            if not ssid or ssid in [s[1] for s in seen]: continue
+            seen.append((inuse, ssid, sig, sec))
+        seen.sort(key=lambda s: (s[0] != "*", -int(s[2] or 0)))
+        for inuse, ssid, sig, sec in seen:
+            b = Gtk.Button(); b.get_style_context().add_class("row"); h = Gtk.Box(spacing=12)
+            s = int(sig or 0); ic = "network-wireless-signal-" + ("excellent" if s > 75 else "good" if s > 50 else "ok" if s > 25 else "weak") + "-symbolic"
+            h.pack_start(Gtk.Image.new_from_icon_name(ic, Gtk.IconSize.MENU), False, False, 0)
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            v.pack_start(Gtk.Label(label=ssid, xalign=0, ellipsize=Pango.EllipsizeMode.END), False, False, 0)
+            secure = bool(sec and sec != "--")
+            if inuse == "*" or secure:
+                d = Gtk.Label(label=("Connected, secured" if secure else "Connected") if inuse == "*" else "Secured", xalign=0); d.get_style_context().add_class("sub"); v.pack_start(d, False, False, 0)
+            h.pack_start(v, True, True, 0)
+            if inuse == "*": b.get_style_context().add_class("sel")
+            b.add(h); b.connect("clicked", self.on_net_click, ssid, secure, inuse == "*"); self.netlist.pack_start(b, False, False, 0)
+        if not seen:
+            l = Gtk.Label(label="No Wi-Fi networks found", xalign=0, margin=10); l.get_style_context().add_class("sub"); self.netlist.pack_start(l, False, False, 0)
+        self.netlist.show_all(); return False
+
+    def on_net_click(self, b, ssid, secure, connected):
+        for c in self.netlist.get_children():
+            if getattr(c, "is_form", False): self.netlist.remove(c)
+        form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=40, margin_end=6, margin_bottom=6); form.is_form = True
+        idx = self.netlist.get_children().index(b)
+        if connected:
+            bt = Gtk.Button(label="Disconnect"); bt.set_halign(Gtk.Align.END); form.pack_start(bt, False, False, 0)
+            bt.connect("clicked", lambda *_: nmcli_bg(["connection", "down", "id", ssid], lambda *_: (status_icon(), self.scan(), self.tiles["wifi"].label.set_text("Wi-Fi"))[0]))
+        else:
+            known = ssid in sh(["nmcli", "-t", "-f", "NAME", "connection", "show"]).splitlines()
+            e = None
+            if secure and not known:
+                self.busy = True
+                e = Gtk.Entry(placeholder_text="Enter the network security key", visibility=False, hexpand=True); form.pack_start(e, False, False, 0)
+            ok = Gtk.Button(label="Connect"); ok.set_halign(Gtk.Align.END); ok.get_style_context().add_class("suggested-action")
+            form.pack_start(ok, False, False, 0)
+            go = lambda *_: self.connect_net(ssid, e.get_text() if e else None, form, known)
+            ok.connect("clicked", go)
+            if e: e.connect("activate", go)
+        self.netlist.pack_start(form, False, False, 0); self.netlist.reorder_child(form, idx + 1); form.show_all()
+        if not connected and secure and not known: form.get_children()[0].grab_focus()
+
+    def connect_net(self, ssid, pw, form, known):
+        args = (["connection", "up", "id", ssid] if known and not pw else ["device", "wifi", "connect", ssid] + (["password", pw] if pw else []))
+        for c in form.get_children(): form.remove(c)
+        l = Gtk.Label(label="Connecting\u2026", xalign=0); l.get_style_context().add_class("sub"); form.pack_start(l, False, False, 0); form.show_all()
+        def done(rc, out):
+            self.busy = False
+            if rc == 0:
+                self.tiles["wifi"].label.set_text(ssid); self.set_on(self.tiles["wifi"], True); status_icon(); self.scan()
+            else:
+                for c in form.get_children(): form.remove(c)
+                msg = ("Connected, but couldn't get an IP address from this network." if "IP configuration" in out
+                       else "Can't connect to this network. Check the security key." if pw or "Secrets" in out or "password" in out.lower()
+                       else "Can't connect to this network.")
+                l = Gtk.Label(label=msg, xalign=0, wrap=True); l.get_style_context().add_class("sub")
+                form.pack_start(l, False, False, 0); form.show_all()
+            return False
+        nmcli_bg(args, done)
+
+    def build_sound_page(self):
+        box = self.page("sound", "Sound output")
+        self.sinklist = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2); box.pack_start(self.sinklist, False, False, 0)
+        more = Gtk.Button(label="More volume settings"); more.get_style_context().add_class("flat2"); more.set_halign(Gtk.Align.START)
+        more.connect("clicked", lambda *_: self.run(["/usr/local/bin/wonda-settings", "sound"])); box.pack_end(more, False, False, 0)
+
+    def fill_sinks(self):
+        for c in self.sinklist.get_children(): self.sinklist.remove(c)
+        ss = sinks()
+        for i, name, d in ss:
+            b = Gtk.Button(); b.get_style_context().add_class("row"); h = Gtk.Box(spacing=12)
+            h.pack_start(Gtk.Image.new_from_icon_name(first_icon("audio-speakers-symbolic", "audio-volume-high-symbolic"), Gtk.IconSize.MENU), False, False, 0)
+            h.pack_start(Gtk.Label(label=name, xalign=0, ellipsize=Pango.EllipsizeMode.END), True, True, 0)
+            if d:
+                b.get_style_context().add_class("sel"); h.pack_end(Gtk.Image.new_from_icon_name("object-select-symbolic", Gtk.IconSize.MENU), False, False, 0)
+            b.add(h); b.connect("clicked", lambda _b, i=i: (subprocess.run(["wpctl", "set-default", str(i)]), self.fill_sinks()))
+            self.sinklist.pack_start(b, False, False, 0)
+        if not ss:
+            l = Gtk.Label(label="No sound output devices found", xalign=0, margin=10); l.get_style_context().add_class("sub"); self.sinklist.pack_start(l, False, False, 0)
+        self.sinklist.show_all()
+
+    def build_access_page(self):
+        box = self.page("access", "Accessibility")
+        def row(label, on, cb):
+            h = Gtk.Box(spacing=10, margin_start=10, margin_end=4)
+            h.pack_start(Gtk.Label(label=label, xalign=0), True, True, 0)
+            sw = Gtk.Switch(active=on, valign=Gtk.Align.CENTER); sw.connect("notify::active", lambda s, _p: cb(s.get_active()))
+            h.pack_end(sw, False, False, 0); box.pack_start(h, False, False, 4)
+        dpi = sh(["xfconf-query", "-c", "xsettings", "-p", "/Xft/DPI"])
+        row("Larger text", dpi not in ("", "-1", "96"), lambda on: subprocess.run(["xfconf-query", "-c", "xsettings", "-p", "/Xft/DPI", "-n", "-t", "int", "-s", "120" if on else "96"]))
+        sk = sh(["xfconf-query", "-c", "accessibility", "-p", "/StickyKeys"]) == "true"
+        row("Sticky keys", sk, lambda on: subprocess.run(["xfconf-query", "-c", "accessibility", "-p", "/StickyKeys", "-n", "-t", "bool", "-s", "true" if on else "false"]))
+        mo = sh(["xfconf-query", "-c", "xfwm4", "-p", "/general/zoom_desktop"]) != "false"
+        row("Magnifier (Alt + mouse wheel)", mo, lambda on: subprocess.run(["xfconf-query", "-c", "xfwm4", "-p", "/general/zoom_desktop", "-n", "-t", "bool", "-s", "true" if on else "false"]))
+
+    # ---------- sliders
+    def on_bri(self, s):
+        bl, mx = self.bl; val = int(s.get_value() * mx / 100)
+        if shutil.which("brightnessctl"): subprocess.Popen(["brightnessctl", "-q", "set", f"{int(s.get_value())}%"])
+        else:
+            try: open(bl + "/brightness", "w").write(str(val))
+            except OSError: pass
+
+    def update_mute_icon(self):
+        v = self.vol.get_value()
+        ic = "audio-volume-muted-symbolic" if (self.muted or v == 0) else ("audio-volume-low-symbolic" if v < 34 else "audio-volume-medium-symbolic" if v < 67 else "audio-volume-high-symbolic")
+        self.mute_img.set_from_icon_name(ic, Gtk.IconSize.LARGE_TOOLBAR)
+
+    def on_vol(self, s):
+        lin = (s.get_value() / 100) ** 3
+        subprocess.Popen(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{lin:.3f}"])
+        if self.muted and s.get_value() > 0:
+            self.muted = False; subprocess.Popen(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
+        self.update_mute_icon()
+
+    def on_mute(self, b):
+        self.muted = not self.muted
+        subprocess.Popen(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if self.muted else "0"]); self.update_mute_icon()
+
+    def run(self, cmd):
+        subprocess.Popen(cmd, start_new_session=True); self.dismiss()
+
+
+def notifyd_log(n=8):
+    """last notifications from xfce4-notifyd's log (sqlite in 0.9.x, keyfile in older versions)"""
+    out = []
+    base = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "xfce4", "notifyd")
+    db = os.path.join(base, "log.sqlite")
+    if os.path.exists(db):
+        try:
+            c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            cols = [r[1] for r in c.execute("PRAGMA table_info(notifications)")]
+            tcol = "timestamp" if "timestamp" in cols else cols[1]
+            for r in c.execute(f"SELECT app_name, summary, body, {tcol} FROM notifications ORDER BY {tcol} DESC LIMIT ?", (n,)):
+                out.append((r[0] or "", r[1] or "", r[2] or "", str(r[3])[:16]))
+        except sqlite3.Error:
+            pass
+    return out
+
+
+class NotifyCentre(Popup):
+    def __init__(self):
+        super().__init__(360)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+        self.outer.pack_start(body, True, True, 0)
+        top = Gtk.Box(); l = Gtk.Label(label="Notifications", xalign=0); l.get_style_context().add_class("hdr"); top.pack_start(l, True, True, 0)
+        dnd = sh(["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb"]) == "true"
+        sw = Gtk.Switch(active=dnd, valign=Gtk.Align.CENTER); sw.set_tooltip_text("Do not disturb")
+        sw.connect("notify::active", lambda s, _p: subprocess.run(["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb", "-n", "-t", "bool", "-s", "true" if s.get_active() else "false"]))
+        dl = Gtk.Label(label="Do not disturb  "); dl.get_style_context().add_class("sub")
+        top.pack_end(sw, False, False, 0); top.pack_end(dl, False, False, 0); body.pack_start(top, False, False, 0)
+        items = notifyd_log()
+        if items:
+            for app, summ, text, ts in items:
+                c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2); c.get_style_context().add_class("card")
+                a = Gtk.Label(label=f"{app}  \u2022  {ts}", xalign=0); a.get_style_context().add_class("sub"); c.pack_start(a, False, False, 0)
+                c.pack_start(Gtk.Label(label=summ, xalign=0, ellipsize=Pango.EllipsizeMode.END), False, False, 0)
+                if text:
+                    t = Gtk.Label(label=text, xalign=0, ellipsize=Pango.EllipsizeMode.END); t.get_style_context().add_class("sub"); c.pack_start(t, False, False, 0)
+                body.pack_start(c, False, False, 0)
+        else:
+            e = Gtk.Label(label="No new notifications", margin=18); e.get_style_context().add_class("empty"); body.pack_start(e, False, False, 0)
+        body.pack_start(Gtk.Separator(), False, False, 4)
+        now = datetime.datetime.now()
+        d = Gtk.Label(label=now.strftime("%A, %d %B"), xalign=0); d.get_style_context().add_class("hdr"); body.pack_start(d, False, False, 0)
+        body.pack_start(Gtk.Calendar(), False, False, 0)
+        self.finish()
+
+
+try:
+    import wondastyle
+    _css = wondastyle.css
+except ImportError:
+    _css = lambda c: c
+
+
+if __name__ == "__main__":
+    p = Gtk.CssProvider(); p.load_from_data(_css(CSS))
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    w = NotifyCentre() if MODE == "--notify" else QuickSettings()
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda *_: (w.dismiss(), False)[1])
+    try:
+        Gtk.main()
+    finally:
+        try:
+            if MODE != "--notify": status_icon()
+            if int(open(PIDF).read()) == os.getpid(): os.remove(PIDF)
+        except (OSError, ValueError):
+            pass

@@ -1,0 +1,8 @@
+#!/bin/sh
+# wonda-webapp URL [ID] : open a web app in its own window (no tabs, no address bar) with the user's browser in app
+# mode: Google Chrome if installed, else Microsoft Edge if installed, else the shipped Chromium.
+url="$1"; id="${2:-webapp}"
+for b in google-chrome-stable microsoft-edge-stable chromium; do
+  command -v $b >/dev/null && exec $b --app="$url" --class="WondaWeb-$id" --no-first-run --no-default-browser-check
+done
+exec xdg-open "$url"

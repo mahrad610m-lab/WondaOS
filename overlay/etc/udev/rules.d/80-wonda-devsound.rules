@@ -1,0 +1,3 @@
+# soft "device connected / disconnected" sound for USB devices (not during boot: the service checks uptime)
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", RUN+="/bin/systemctl start --no-block wonda-devsound@device-added.service"
+ACTION=="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", RUN+="/bin/systemctl start --no-block wonda-devsound@device-removed.service"

@@ -1,0 +1,343 @@
+#!/usr/bin/python3
+"""wonda-lock - WondaOS lock screen (original code, Win11-style look and motion; no Microsoft assets).
+
+  wonda-lock            lock now (Super+L, xflock4, Start > Lock)
+  wonda-lock --boot     the once-per-boot lock screen of the passwordless live session (one click / key signs in)
+  wonda-lock --demo [signin]   screenshots: never grabs input, Esc quits
+
+Lock layer: the wallpaper, a big centred clock and the date in Selawik (OFL), small status icons bottom right.
+Click, any key, scroll or a swipe up lifts it away (333 ms, Fluent decelerate cubic-bezier(0,0,0,1)) and reveals the
+sign-in layer: blurred + dimmed wallpaper, round account picture, the user's name, a password box (or a "Sign in"
+button for an account without a password). The password is checked with PAM's own unix_chkpwd helper (the same check
+the login screen uses), so nothing here ever reads /etc/shadow. RAM: one Python/GTK process while locked, gone after.
+"""
+import math, os, pwd, subprocess, sys, time
+import cairo
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gtk, Gdk, GLib, GdkPixbuf, Pango, PangoCairo
+
+DEMO = "--demo" in sys.argv
+BOOT = "--boot" in sys.argv
+CFG = os.path.expanduser("~/.config/wonda")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wonda-lock.pid")
+USER = pwd.getpwuid(os.getuid())
+NAME = (USER.pw_gecos.split(",")[0] or USER.pw_name)
+
+
+def read(p, d=""):
+    try:
+        return open(p).read().strip() or d
+    except OSError:
+        return d
+
+
+def motion():
+    return read(os.path.join(CFG, "motion"), "on") != "off" and os.environ.get("WONDA_MOTION", "1") != "0"
+
+
+def ease(t):          # Fluent "fast invoke" cubic-bezier(0,0,0,1), close enough as 1-(1-t)^5
+    return 1 - (1 - min(1.0, max(0.0, t))) ** 5
+
+
+def play(name):
+    """event sound, unless Do not disturb is on or event sounds are off"""
+    try:
+        dnd = subprocess.run(["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb"], capture_output=True, text=True).stdout.strip()
+        if dnd == "true": return
+        subprocess.Popen(["/usr/local/bin/wonda-sound", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
+def wallpaper():
+    mode = read(os.path.join(CFG, "mode"), "light")
+    custom = read(os.path.join(CFG, "wallpaper"))
+    for p in (custom, f"/usr/share/backgrounds/wonda/wonda-bloom-{mode}.jpg", "/usr/share/backgrounds/wonda/wallpaper.jpg"):
+        if p and os.path.exists(p): return p
+    return None
+
+
+def no_password():
+    """True when the account has an empty password (live user): unix_chkpwd accepts an empty one with nullok."""
+    return check_pw("")
+
+
+def check_pw(pw):
+    if DEMO: return pw in ("", "demo")
+    for helper in ("/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd"):
+        if os.path.exists(helper):
+            try:
+                r = subprocess.run([helper, USER.pw_name, "nullok"], input=(pw + "\0").encode(), capture_output=True, timeout=10)
+                return r.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                return False
+    return False
+
+
+def rounded(cr, x, y, w, h, r):
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -math.pi / 2, 0); cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi); cr.arc(x + r, y + r, r, math.pi, 1.5 * math.pi); cr.close_path()
+
+
+CSS = b"""
+* { font-family: "Selawik", "Noto Sans"; }
+.signin-name { color: #FFFFFF; font-family: "Selawik Semibold"; font-size: 20pt; }
+.signin-hint { color: rgba(255,255,255,0.85); font-size: 10pt; }
+entry.pw { background: rgba(255,255,255,0.92); color: #1B1B1B; border: 1px solid rgba(255,255,255,0.6);
+  border-bottom: 2px solid #0067C0; border-radius: 4px; padding: 6px 10px; min-height: 22px; min-width: 250px; box-shadow: none; font-size: 11pt; }
+button.go { background: #0067C0; border: none; border-radius: 4px; min-width: 34px; min-height: 34px; padding: 0; box-shadow: none;
+  background-image: none; color: #FFFFFF; }
+button.go:hover { background: #1975C5; }
+button.signin { background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.35); border-radius: 4px; padding: 7px 40px;
+  color: #FFFFFF; font-size: 11pt; box-shadow: none; background-image: none; transition: background-color 167ms cubic-bezier(0,0,0,1); }
+button.signin:hover { background: rgba(255,255,255,0.28); }
+button.signin:active { background: rgba(255,255,255,0.12); }
+button.signin label, button.go label { color: #FFFFFF; }
+"""
+
+
+class Lock(Gtk.Window):
+    def __init__(self):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL if DEMO else Gtk.WindowType.POPUP)
+        self.set_wmclass("wonda-lock", "Wonda-lock"); self.set_title("Lock screen")
+        scr = Gdk.Screen.get_default(); self.W, self.H = scr.get_width(), scr.get_height()
+        self.set_default_size(self.W, self.H); self.move(0, 0)
+        if DEMO: self.fullscreen()
+        self.set_app_paintable(True)
+        p = Gtk.CssProvider(); p.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(scr, p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
+        self.nopw = no_password()
+        self.load_images()
+        self.state = "lock"; self.lift = 0.0; self.t_anim = None; self.drag_y = None
+        ov = Gtk.Overlay(); self.add(ov)
+        self.da = Gtk.DrawingArea(); self.da.connect("draw", self.draw); ov.add(self.da)
+        # sign-in widgets (avatar + background are painted; name, entry and button are real widgets)
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
+        self.box.set_margin_top(int(self.H * 0.5) + 44)
+        n = Gtk.Label(label=NAME); n.get_style_context().add_class("signin-name"); self.box.pack_start(n, False, False, 0)
+        if self.nopw:
+            b = Gtk.Button(label="Sign in"); b.get_style_context().add_class("signin"); b.set_halign(Gtk.Align.CENTER)
+            b.connect("clicked", lambda *_: self.unlock()); self.box.pack_start(b, False, False, 6); self.focus_w = b
+        else:
+            row = Gtk.Box(spacing=0, halign=Gtk.Align.CENTER)
+            self.pw = Gtk.Entry(visibility=False, placeholder_text="Password"); self.pw.get_style_context().add_class("pw")
+            self.pw.connect("activate", self.try_pw); row.pack_start(self.pw, False, False, 0)
+            g = Gtk.Button(label="\u2192"); g.get_style_context().add_class("go"); g.connect("clicked", self.try_pw); row.pack_start(g, False, False, 4)
+            self.box.pack_start(row, False, False, 6); self.focus_w = self.pw
+        self.hint = Gtk.Label(label=""); self.hint.get_style_context().add_class("signin-hint"); self.box.pack_start(self.hint, False, False, 0)
+        ov.add_overlay(self.box)
+        self.box.set_no_show_all(True)
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.POINTER_MOTION_MASK |
+                        Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.KEY_PRESS_MASK)
+        self.connect("button-press-event", self.on_press); self.connect("button-release-event", self.on_release)
+        self.connect("motion-notify-event", self.on_motion); self.connect("scroll-event", lambda *_: self.reveal())
+        self.connect("key-press-event", self.on_key)
+        self.idle_t = time.monotonic()
+        GLib.timeout_add_seconds(1, self.tick)
+        self.show_all()
+        if not DEMO: GLib.timeout_add(150, self.grab)
+        if not BOOT: play("desktop-screen-lock")
+        if "signin" in sys.argv: self.lift = 1.0; self.state = "signin"; self.box.set_no_show_all(False); self.box.show_all()
+
+    def load_images(self):
+        wp = wallpaper()
+        self.wp = self.blur = None
+        if wp:
+            pb = GdkPixbuf.Pixbuf.new_from_file(wp)
+            s = max(self.W / pb.get_width(), self.H / pb.get_height())
+            w, h = int(pb.get_width() * s + 1), int(pb.get_height() * s + 1)
+            pb = pb.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+            ox, oy = (w - self.W) // 2, (h - self.H) // 2
+            self.wp = cairo.ImageSurface(cairo.FORMAT_RGB24, self.W, self.H)
+            cr = cairo.Context(self.wp); Gdk.cairo_set_source_pixbuf(cr, pb, -ox, -oy); cr.paint()
+            # cheap strong blur: shrink to 1/20 and grow back in two bilinear steps (smooth, a few ms)
+            sw, sh = max(8, self.W // 20), max(8, self.H // 20)
+            small = pb.new_subpixbuf(ox, oy, self.W, self.H).scale_simple(sw, sh, GdkPixbuf.InterpType.BILINEAR)
+            mid = small.scale_simple(sw * 2, sh * 2, GdkPixbuf.InterpType.BILINEAR)
+            mid = mid.scale_simple(self.W // 2, self.H // 2, GdkPixbuf.InterpType.BILINEAR)
+            big = mid.scale_simple(self.W, self.H, GdkPixbuf.InterpType.BILINEAR)
+            self.blur = cairo.ImageSurface(cairo.FORMAT_RGB24, self.W, self.H); c3 = cairo.Context(self.blur)
+            Gdk.cairo_set_source_pixbuf(c3, big, 0, 0); c3.paint()
+        av = None
+        for p in (os.path.expanduser("~/.face"), "/usr/share/pixmaps/wonda-avatar.png"):
+            if os.path.exists(p):
+                try: av = GdkPixbuf.Pixbuf.new_from_file_at_scale(p, 192, 192, True); break
+                except GLib.Error: pass
+        self.avatar = av
+
+    # ------------------------------------------------------------------ input
+    def grab(self):
+        seat = Gdk.Display.get_default().get_default_seat()
+        st = seat.grab(self.get_window(), Gdk.SeatCapabilities.ALL, True, None, None, None)
+        if st != Gdk.GrabStatus.SUCCESS:
+            GLib.timeout_add(250, self.grab)
+        return False
+
+    def on_press(self, w, e):
+        self.drag_y = e.y; self.idle_t = time.monotonic(); return False
+
+    def on_motion(self, w, e):
+        if self.drag_y is not None and self.state == "lock":
+            d = max(0.0, (self.drag_y - e.y) / (self.H * 0.6)); self.lift = min(1.0, d); self.da.queue_draw()
+        return False
+
+    def on_release(self, w, e):
+        if self.state == "lock": self.reveal()
+        self.drag_y = None; return False
+
+    def on_key(self, w, e):
+        self.idle_t = time.monotonic()
+        if DEMO and e.keyval == Gdk.KEY_Escape: Gtk.main_quit(); return True
+        if self.state == "lock":
+            self.reveal(); return True
+        if e.keyval == Gdk.KEY_Escape:
+            self.cover(); return True
+        return False
+
+    def tick(self):
+        self.da.queue_draw()
+        if self.state == "signin" and time.monotonic() - self.idle_t > 30: self.cover()   # back to the clock after 30 s
+        return True
+
+    # ------------------------------------------------------------------ motion
+    def animate(self, target, dur=0.333):
+        if not motion():
+            self.lift = target; self.da.queue_draw(); self.after(target); return
+        a0, t0 = self.lift, time.monotonic()
+        def step(*_):
+            p = (time.monotonic() - t0) / dur; e = ease(p)
+            self.lift = a0 + (target - a0) * e; self.da.queue_draw()
+            self.box.set_opacity(max(0.0, (self.lift - 0.4) / 0.6))
+            if p >= 1: self.after(target); return False
+            return True
+        GLib.timeout_add(14, step)
+
+    def after(self, target):
+        if target >= 1:
+            self.state = "signin"; self.box.set_opacity(1)
+            self.focus_w.grab_focus()
+        else:
+            self.state = "lock"; self.box.hide()
+
+    def reveal(self):
+        if self.state != "lock": return
+        self.state = "lifting"; self.box.set_no_show_all(False); self.box.show_all(); self.box.set_opacity(0)
+        self.idle_t = time.monotonic(); self.animate(1.0)
+
+    def cover(self):
+        if self.state != "signin": return
+        self.state = "covering"; self.animate(0.0)
+
+    def try_pw(self, *_):
+        self.hint.set_text("Signing in\u2026")
+        pw = self.pw.get_text()
+        def done():
+            if check_pw(pw): self.unlock()
+            else:
+                self.hint.set_text("The password is incorrect. Try again."); self.pw.set_text(""); play("dialog-error")
+            return False
+        GLib.timeout_add(30, done)
+
+    def unlock(self):
+        play("desktop-screen-unlock")
+        if not motion(): self.quit(); return
+        t0 = time.monotonic(); self.box.hide()
+        def step(*_):
+            p = (time.monotonic() - t0) / 0.167
+            self.set_opacity(max(0.0, 1 - p))
+            if p >= 1: self.quit(); return False
+            return True
+        GLib.timeout_add(14, step)
+
+    def quit(self):
+        try: os.remove(RUN)
+        except OSError: pass
+        Gtk.main_quit()
+
+    # ------------------------------------------------------------------ painting
+    def text(self, cr, s, font, x, y, align=0.5, alpha=1.0, shadow=True):
+        lay = PangoCairo.create_layout(cr); lay.set_font_description(Pango.FontDescription(font)); lay.set_text(s, -1)
+        w, h = lay.get_pixel_size()
+        if shadow:
+            cr.set_source_rgba(0, 0, 0, 0.18 * alpha); cr.move_to(x - w * align + 1, y + 2); PangoCairo.show_layout(cr, lay)
+        cr.set_source_rgba(1, 1, 1, alpha); cr.move_to(x - w * align, y); PangoCairo.show_layout(cr, lay)
+        return w, h
+
+    def status_icons(self, cr, alpha):
+        names = []
+        try:
+            for n in os.listdir("/sys/class/net"):
+                if n == "lo": continue
+                if read(f"/sys/class/net/{n}/operstate") == "up":
+                    names.append("network-wireless-signal-excellent-symbolic" if os.path.isdir(f"/sys/class/net/{n}/wireless") else "network-wired-symbolic"); break
+            else:
+                names.append("network-offline-symbolic")
+        except OSError:
+            pass
+        for b in ("BAT0", "BAT1"):
+            cap = read(f"/sys/class/power_supply/{b}/capacity")
+            if cap:
+                lvl = int(cap); names.append("battery-full-symbolic" if lvl > 80 else "battery-good-symbolic" if lvl > 40 else "battery-low-symbolic"); break
+        theme = Gtk.IconTheme.get_default(); x = self.W - 40
+        for n in reversed(names):
+            try:
+                info = theme.lookup_icon(n, 20, 0)
+                if not info: continue
+                pb, _ = info.load_symbolic(Gdk.RGBA(1, 1, 1, 1), None, None, None)
+                cr.save(); Gdk.cairo_set_source_pixbuf(cr, pb, x - 20, self.H - 44); cr.paint_with_alpha(alpha); cr.restore(); x -= 32
+            except GLib.Error:
+                pass
+
+    def draw(self, w, cr):
+        W, H, L = self.W, self.H, self.lift
+        # sign-in layer (underneath): blurred, dimmed wallpaper
+        if self.blur: cr.set_source_surface(self.blur, 0, 0); cr.paint()
+        else: cr.set_source_rgb(0.05, 0.12, 0.25); cr.paint()
+        cr.set_source_rgba(0, 0, 0, 0.30); cr.paint()
+        if L > 0.01:
+            a = max(0.0, (L - 0.3) / 0.7)
+            cx, cy, r = W / 2, H * 0.5 - 70, 96
+            cr.save(); cr.arc(cx, cy, r, 0, 2 * math.pi); cr.clip()
+            if self.avatar:
+                Gdk.cairo_set_source_pixbuf(cr, self.avatar, cx - self.avatar.get_width() / 2, cy - self.avatar.get_height() / 2); cr.paint_with_alpha(a)
+            else:
+                cr.set_source_rgba(0.85, 0.85, 0.85, a); cr.paint()
+            cr.restore()
+            self.status_icons(cr, a)
+        # lock layer slides up (and fades a little) as it lifts
+        if L < 0.999:
+            dy = -H * L; fa = 1 - L * 0.6
+            cr.save(); cr.translate(0, dy)
+            if self.wp: cr.set_source_surface(self.wp, 0, 0); cr.paint_with_alpha(1.0)
+            else: cr.set_source_rgb(0.05, 0.2, 0.45); cr.paint()
+            g = cairo.LinearGradient(0, 0, 0, H * 0.6); g.add_color_stop_rgba(0, 0, 0, 0, 0.18); g.add_color_stop_rgba(1, 0, 0, 0, 0)
+            cr.set_source(g); cr.paint()
+            now = GLib.DateTime.new_now_local()
+            _, ch = self.text(cr, now.format("%H:%M"), "Selawik Semibold 96", W / 2, H * 0.11, alpha=fa)
+            self.text(cr, now.format("%A, %-d %B"), "Selawik Semibold 20", W / 2, H * 0.11 + ch + 2, alpha=fa)
+            self.status_icons(cr, fa)
+            cr.restore()
+        return True
+
+
+def main():
+    if not DEMO:
+        try:   # one lock at a time
+            pid = int(read(RUN, "0"))
+            if pid and os.path.exists(f"/proc/{pid}") and "wonda-lock" in read(f"/proc/{pid}/cmdline"): return
+        except ValueError:
+            pass
+        os.makedirs(os.path.dirname(RUN), exist_ok=True); open(RUN, "w").write(str(os.getpid()))
+    if BOOT and os.path.exists(os.path.expanduser("~/.config/wonda-oobe-pending")): return   # first boot: the welcome runs instead
+    if BOOT:   # once per boot only
+        flag = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wonda-boot-lock-shown")
+        if os.path.exists(flag): return
+        open(flag, "w").close()
+    Lock(); Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

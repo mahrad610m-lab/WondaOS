@@ -1,0 +1,8 @@
+[Sound Theme]
+Name=Wonda
+Comment=Original soft chimes for WondaOS
+Inherits=freedesktop
+Directories=stereo
+
+[stereo]
+OutputProfile=stereo

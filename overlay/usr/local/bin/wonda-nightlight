@@ -1,0 +1,14 @@
+#!/bin/sh
+# Night light: warm evening colour via X gamma (no daemon, zero RAM when idle). Off by default.
+# usage: wonda-nightlight [on|off|toggle]   (state in ~/.config/wonda-nightlight)
+S="$HOME/.config/wonda-nightlight"; mkdir -p "$HOME/.config"
+WARM="1.0:0.82:0.62"     # ~3400 K evening preset
+want=${1:-toggle}
+[ "$want" = toggle ] && { [ -e "$S" ] && want=off || want=on; }
+outs=$(xrandr --query 2>/dev/null | awk '/ connected/{print $1}')
+for o in $outs; do
+  if [ "$want" = on ]; then xrandr --output "$o" --gamma $WARM; else xrandr --output "$o" --gamma 1:1:1; fi
+done
+if [ "$want" = on ]; then touch "$S"; msg="Night light on"; else rm -f "$S"; msg="Night light off"; fi
+command -v notify-send >/dev/null && notify-send -i cs-nightlight -t 1500 "$msg" 2>/dev/null
+exit 0
