@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://mahrad610m-lab.github.io/WondaOS/sitemap.xml
