@@ -4,7 +4,7 @@
 <p align="center">A free, open-source desktop OS with a beautifully familiar, modern look.<br>Light, fast, no ads, no telemetry.</p>
 
 <p align="center">
-  <a href="https://hark.com/site/d818d2af-632e-483d-a74f-b05ed13997b9?hark_region=eu"><b>Official website</b></a> ·
+  <a href="https://mahrad610m-lab.github.io/WondaOS/"><b>Official website</b></a> ·
   <a href="https://youtu.be/o4iJ-VxjGRE"><b>Watch the trailer</b></a>
 </p>
 
@@ -21,7 +21,7 @@
 - Free and open source, with no ads and no telemetry
 
 ## Status
-WondaOS Everest is in **beta**. A test ISO for x64 is out now; the full release for **x64, ARM64 and RISC-V64** is coming soon. Downloads are on the [official website](https://hark.com/site/d818d2af-632e-483d-a74f-b05ed13997b9?hark_region=eu).
+The **final release for x64** is out now (9 December 2026); **ARM64 and RISC-V64** follow on 10 December 2026. Downloads are on the [official website](https://mahrad610m-lab.github.io/WondaOS/).
 
 ## Screenshots
 | | |
