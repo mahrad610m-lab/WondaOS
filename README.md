@@ -21,7 +21,7 @@
 - Free and open source, with no ads and no telemetry
 
 ## Status
-The **final release for x64** is out now (9 December 2026); **ARM64 and RISC-V64** follow on 10 December 2026. Downloads are on the [official website](https://mahrad610m-lab.github.io/WondaOS/).
+The **final release for x64 and ARM64** is out now (9 December 2026); **RISC-V64** follows on 10 December 2026. Downloads are on the [official website](https://mahrad610m-lab.github.io/WondaOS/).
 
 ## Screenshots
 | | |
